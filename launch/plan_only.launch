@@ -1,0 +1,22 @@
+<launch>
+  <!-- Start only kinematics, a planning-only MoveIt and the two scene services.
+       Requires an external /joint_states stream and synchronized RGB-D+TF. -->
+  <arg name="joint_states" default="/joint_states"/>
+  <arg name="max_age" default="6.0"/>
+  <arg name="resolution" default="0.005"/>
+  <include file="$(find j2s7s300_moveit_config)/launch/planning_context.launch">
+    <arg name="load_robot_description" value="true"/>
+  </include>
+  <include file="$(find j2s7s300_moveit_config)/launch/move_group_j2s7s300.launch">
+    <arg name="allow_trajectory_execution" value="false"/>
+    <arg name="joint_states_ns" value="$(arg joint_states)"/>
+  </include>
+  <param name="/move_group/octomap_resolution" type="double" value="$(arg resolution)"/>
+  <rosparam param="/move_group/controller_list">[]</rosparam>
+  <include file="$(find robocup_grasp)/launch/arm_scene.launch">
+    <arg name="joint_states" value="$(arg joint_states)"/>
+    <arg name="max_age" value="$(arg max_age)"/>
+    <arg name="resolution" value="$(arg resolution)"/>
+  </include>
+</launch>
+

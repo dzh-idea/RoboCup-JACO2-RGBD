@@ -1,0 +1,25 @@
+<launch>
+  <!-- Separate hardware ROS master only. No driver startup, RViz or task command.
+       The guarded Kinova driver and a checked robot model must already be available. -->
+  <arg name="start_controllers" default="false"/>
+  <arg name="resolution" default="0.005"/>
+  <arg name="max_age" default="6.0"/>
+  <group if="$(arg start_controllers)">
+    <param name="/robot_type" value="j2s7s300"/>
+    <node name="j2s7s300_joint_trajectory_action_server" pkg="kinova_driver"
+          type="joint_trajectory_action_server" args="j2s7s300" output="screen" required="true"/>
+    <node name="j2s7s300_gripper_command_action_server" pkg="kinova_driver"
+          type="gripper_command_action_server" args="j2s7s300" output="screen" required="true"/>
+    <!-- The driver already loads robot_description. Do not replace a measured wrist mount. -->
+    <include file="$(find j2s7s300_moveit_config)/launch/move_group_j2s7s300.launch">
+      <arg name="allow_trajectory_execution" value="true"/>
+      <arg name="fake_execution" value="false"/>
+      <arg name="joint_states_ns" value="/j2s7s300_driver/out/joint_state"/>
+    </include>
+    <param name="/move_group/octomap_resolution" type="double" value="$(arg resolution)"/>
+    <include file="$(find robocup_grasp)/launch/arm_scene.launch">
+      <arg name="resolution" value="$(arg resolution)"/>
+      <arg name="max_age" value="$(arg max_age)"/>
+    </include>
+  </group>
+</launch>

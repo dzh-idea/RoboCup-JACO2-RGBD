@@ -1,0 +1,16 @@
+# Install only in a dedicated venv. CPU kernels work without CUDA.
+ultralytics==8.3.160
+# Noetic / Ubuntu 20.04 (Python 3.8)
+numpy==1.24.4 ; python_version == "3.8"
+torch==2.4.1 ; python_version == "3.8"
+torchvision==0.19.1 ; python_version == "3.8"
+transformers==4.46.3 ; python_version == "3.8"
+opencv-python==4.10.0.84 ; python_version == "3.8"
+# Standalone image validation (Python 3.10-3.13)
+opencv-python==4.10.0.84 ; python_version == "3.12"
+opencv-python>=4.10 ; python_version > "3.8" and python_version != "3.12"
+numpy==1.26.4 ; python_version == "3.12"
+numpy==2.2.6 ; python_version >= "3.10" and python_version != "3.12"
+torch==2.7.1 ; python_version > "3.8"
+torchvision==0.22.1 ; python_version > "3.8"
+transformers==4.53.3 ; python_version > "3.8"

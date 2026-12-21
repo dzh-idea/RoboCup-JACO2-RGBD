@@ -1,0 +1,28 @@
+<launch>
+  <!-- Isolated collision test only. Never use on a hardware ROS master. -->
+  <arg name="resolution" default="0.005"/>
+  <!-- The synthetic probe may need extra processing time in a CPU emulator. -->
+  <arg name="max_age" default="5.0"/>
+  <include file="$(find j2s7s300_moveit_config)/launch/planning_context.launch">
+    <arg name="load_robot_description" value="true"/>
+  </include>
+  <node pkg="joint_state_publisher" type="joint_state_publisher" name="joint_state_publisher">
+    <!-- Same virtual starting joints as Kinova's j2s7s300_virtual_robot_demo. -->
+    <param name="zeros/j2s7s300_joint_2" value="3.1415"/>
+    <param name="zeros/j2s7s300_joint_4" value="3.1415"/>
+    <param name="zeros/j2s7s300_joint_6" value="3.1415"/>
+    <param name="rate" value="30"/>
+  </node>
+  <node pkg="robot_state_publisher" type="robot_state_publisher" name="robot_state_publisher"/>
+  <include file="$(find j2s7s300_moveit_config)/launch/move_group_j2s7s300.launch">
+    <arg name="allow_trajectory_execution" value="false"/>
+    <arg name="joint_states_ns" value="/joint_states"/>
+  </include>
+  <param name="/move_group/octomap_resolution" type="double" value="$(arg resolution)"/>
+  <rosparam param="/move_group/controller_list">[]</rosparam>
+  <include file="$(find robocup_grasp)/launch/arm_scene.launch">
+    <arg name="resolution" value="$(arg resolution)"/>
+    <arg name="joint_states" value="/joint_states"/>
+    <arg name="max_age" value="$(arg max_age)"/>
+  </include>
+</launch>

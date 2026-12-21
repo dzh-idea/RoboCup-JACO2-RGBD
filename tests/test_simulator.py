@@ -1,0 +1,100 @@
+"""Headless kinematic checks. These tests send no trajectories to ROS."""
+import importlib.util
+import unittest
+
+import numpy as np
+
+from robocup_grasp import geometry
+from robocup_grasp.task import HELD, STAGES, above, destination, poses
+
+HAS_SIM = all(importlib.util.find_spec(name) for name in ("mujoco", "scipy"))
+if HAS_SIM:
+    from robocup_grasp.simulator import Simulator
+
+
+@unittest.skipUnless(HAS_SIM, "requires mujoco and scipy")
+class SimulatorTests(unittest.TestCase):
+    def fixture(self, angle=0, cylindrical=False, place=(.37, .22, 0)):
+        cfg = dict(geometry.offline_config(), T_ee_tcp=np.eye(4), approach=.1,
+                   lift=.14, release_gap=.002)
+        obj = geometry.estimate(**geometry.synthetic_scene(angle, cylindrical=cylindrical),
+                                config=cfg)
+        sim = Simulator(obj, 0.)
+        candidate = geometry.candidates(obj, np.eye(4), sim.fk(sim.initial), cfg)[0]
+        dest = destination(obj, place, (.1, .65, -.35, .35), 0.)
+        relative = np.linalg.inv(candidate.ee) @ obj.pose
+        goals = poses(candidate, dest, relative, cfg)
+        return obj, sim, candidate, dest, relative, goals
+
+    def test_complete_routes_and_changed_drop(self):
+        for angle, cylinder, place in ((0, False, (.37, .22, 0)),
+                                       (45, False, (.37, .22, 0)),
+                                       (0, False, (.29, -.16, 0)),
+                                       (0, True, (.37, .22, 0))):
+            with self.subTest(angle=angle, cylinder=cylinder, place=place):
+                obj, sim, c, dest, rel, goals = self.fixture(angle, cylinder, place)
+                q = sim.initial.copy()
+                for stage in STAGES:
+                    world = dest if stage in ("retreat", "standby") else obj.pose
+                    path, gap = sim.plan(q, stage, goals[stage], world,
+                                         rel if stage in HELD else None, c.width)
+                    self.assertGreater(gap, 0)
+                    np.testing.assert_allclose(path[0], q)
+                    q = path[-1]
+                    if stage == "close":
+                        rel = np.linalg.inv(sim.fk(q)) @ obj.pose
+                    if stage == "release":
+                        actual = sim.fk(q) @ rel
+                        np.testing.assert_allclose(actual, above(dest, .002), atol=.0002)
+                np.testing.assert_allclose(q, sim.initial)
+
+    def test_same_path_empty_passes_loaded_fails(self):
+        obj, clear, c, dest, rel, goals = self.fixture()
+        q = clear.initial
+        for stage in ("pregrasp", "approach", "close", "lift"):
+            path, _ = clear.plan(q, stage, goals[stage], obj.pose,
+                                 rel if stage in HELD else None, c.width)
+            q = path[-1]
+        args = q, "transfer", goals["transfer"], obj.pose, rel, c.width
+        transfer, _ = clear.plan(*args)
+        # Same start and endpoint, two posts with a 70 mm gap, object ~91 mm.
+        posts = [((.385 + dx, .11, .175), (.01, .06, .07)) for dx in (-.04, .04)]
+        narrow = Simulator(obj, 0., posts)
+        np.testing.assert_allclose(transfer, narrow._path(q, "transfer", goals["transfer"]))
+        self.assertGreater(narrow.check_empty(transfer, obj.pose), .005)
+        with self.assertRaisesRegex(ValueError, "collision obstacle_.*target"):
+            narrow.plan(*args)
+
+    def test_limits_collision_and_infeasible_goal(self):
+        obj, sim, c, dest, rel, goals = self.fixture()
+        q = sim.initial.copy()
+        with self.assertRaisesRegex(ValueError, "IK"):
+            sim.plan(q, "pregrasp", above(c.ee, 4.), obj.pose, None, c.width)
+        with self.assertRaisesRegex(ValueError, "joint limit"):
+            sim.fk(np.zeros(7))
+        with self.assertRaisesRegex(ValueError, "collision"):
+            sim.plan(q, "open", None, above(obj.pose, -.01), None, c.width)
+        with self.assertRaisesRegex(ValueError, "attachment"):
+            sim.plan(q, "lift", goals["lift"], obj.pose, None, c.width)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            sim.plan(q, "close", c.ee, obj.pose, None, c.width)
+
+    def test_swept_pads_and_detached_target_are_checked(self):
+        obj, sim, c, dest, rel, goals = self.fixture()
+        q = sim.initial
+        for stage in ("pregrasp", "approach"):
+            q = sim.plan(q, stage, goals[stage], obj.pose, None, c.width)[0][-1]
+        # This post sits between the open and closed single pad positions.
+        p = c.ee[:3, 3] + .042 * c.ee[:3, 0]
+        blocked = Simulator(obj, 0., [(p, (.003, .003, .003))])
+        self.assertGreater(blocked.check_empty([q], obj.pose), 0.)
+        with self.assertRaisesRegex(ValueError, "collision obstacle_.*tip"):
+            blocked.plan(q, "close", c.ee, obj.pose, None, c.width)
+        with self.assertRaisesRegex(ValueError, "collision target / tip"):
+            blocked_target = obj.pose.copy()
+            blocked_target[:3, 3] += .045 * c.ee[:3, 0]
+            sim.plan(q, "retreat", goals["pregrasp"], blocked_target, None, c.width)
+
+
+if __name__ == "__main__":
+    unittest.main()

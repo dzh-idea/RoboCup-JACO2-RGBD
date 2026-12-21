@@ -1,0 +1,15 @@
+<launch>
+  <!-- Requires a dedicated running move_group. No driver, controller or motion task. -->
+  <arg name="joint_states" default="/j2s7s300_driver/out/joint_state"/>
+  <arg name="max_age" default="6.0"/>
+  <arg name="resolution" default="0.005"/>
+  <arg name="max_range" default="2.0"/>
+  <node pkg="robocup_grasp" type="scene_octomap" name="scene_octomap" output="screen" required="true">
+    <param name="joint_states" value="$(arg joint_states)"/>
+    <param name="max_age" type="double" value="$(arg max_age)"/>
+    <param name="resolution" type="double" value="$(arg resolution)"/>
+    <param name="max_range" type="double" value="$(arg max_range)"/>
+  </node>
+  <node pkg="robocup_grasp" type="plan_stage" name="robocup_stage_planner" output="screen" required="true"/>
+</launch>
+

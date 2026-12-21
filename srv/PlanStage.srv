@@ -1,0 +1,17 @@
+# Offline preview uses a private clone of the MoveIt scene.
+string stage
+string frame
+bool preview
+float64[7] start
+float64[3] fingers
+float64[3] finger_goal
+geometry_msgs/Pose goal
+moveit_msgs/CollisionObject target
+moveit_msgs/AttachedCollisionObject payload
+float64 speed_scale
+---
+bool success
+string message
+float64 clearance
+moveit_msgs/RobotTrajectory trajectory
+

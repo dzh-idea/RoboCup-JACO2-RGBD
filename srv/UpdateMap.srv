@@ -1,0 +1,10 @@
+# Finite points in the planning frame, with only the selected object's mask removed.
+# Use the observation timestamp. The camera optical centre is in the same frame.
+sensor_msgs/PointCloud2 cloud
+geometry_msgs/Point sensor_origin
+---
+bool success
+string message
+uint32 occupied
+float64 resolution
+time stamp

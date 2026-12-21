@@ -1,0 +1,70 @@
+{
+  "mode": "joint",
+  "stamp": 0.0,
+  "size_wh": [
+    1220,
+    915
+  ],
+  "target": "cardboard box",
+  "requested": "cardboard box",
+  "prompt": "cardboard box.",
+  "selector": null,
+  "thresholds": {
+    "yolo_conf": 0.35,
+    "dino_conf": 0.35,
+    "text_conf": 0.25,
+    "match_iou": 0.5
+  },
+  "yolo": [
+    {
+      "source": "yolo",
+      "stamp": 0.0,
+      "text": "motorcycle",
+      "label": "motorcycle",
+      "score": 0.8828334212303162,
+      "box": [
+        1.032358169555664,
+        58.45663070678711,
+        654.2706909179688,
+        915.0
+      ]
+    }
+  ],
+  "dino": [
+    {
+      "source": "dino",
+      "stamp": 0.0,
+      "text": "cardboard box",
+      "label": "cardboard box",
+      "score": 0.8370185494422913,
+      "box": [
+        795.0225830078125,
+        316.9294738769531,
+        1067.620361328125,
+        640.637451171875
+      ]
+    }
+  ],
+  "selected": {
+    "source": "dino",
+    "stamp": 0.0,
+    "text": "cardboard box",
+    "label": "cardboard box",
+    "score": 0.8370185494422913,
+    "box": [
+      795.0225830078125,
+      316.9294738769531,
+      1067.620361328125,
+      640.637451171875
+    ]
+  },
+  "reason": "open_vocabulary_dino/unique",
+  "image": "wrist-camera-tag-target.jpg",
+  "device": "cpu",
+  "sha256": "d2d6f76c448f80a078f92a6263d2b6e18d11989d2284359258b4eb635f27af9b",
+  "versions": {
+    "torch": "2.7.1",
+    "ultralytics": "8.3.160",
+    "transformers": "4.53.3"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "frame": "world",
+  "source": "synthetic",
+  "stamp_ns": 1797768079637743711,
+  "occupied_leaves": 702,
+  "baseline_samples": 139,
+  "first_collision": {
+    "index": 63,
+    "contacts": [
+      [
+        "<octomap>",
+        "j2s7s300_link_7"
+      ],
+      [
+        "<octomap>",
+        "j2s7s300_link_finger_1"
+      ]
+    ]
+  },
+  "replan_code": 1,
+  "detour_samples": 259
+}

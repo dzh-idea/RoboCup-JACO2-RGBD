@@ -1,0 +1,85 @@
+# Copy to config/arm.local.yaml. All dimensions SI. Null means unavailable.
+# Model frame from MoveIt FK, never silently assume root == world.
+frame: null
+optical_frame: null
+mount: eye_in_hand
+calibration_verified: false
+# Measured homogeneous transform: tool contact frame expressed in end_effector.
+# +X faces the single pad, +Y along paired pads, +Z towards the object.
+T_ee_tcp: null
+# Wrist-camera hand-eye transform, including camera_link -> optical transform.
+T_ee_camera: null
+# Fixed camera instead: set mount: fixed and supply T_world_camera.
+T_world_camera: null
+# Static, horizontal support in frame. bounds = [xmin, xmax, ymin, ymax].
+table_z: null
+bounds: null
+table_thickness: null
+table_band: 0.004
+# Width limits and pad geometry from this tool, not an object class.
+min_width: null
+max_width: null
+pair_span: null
+finger_clearance: null
+grasp_depth: null
+finger_below_tcp: null
+# Validated visible observation position in j2s7s300_joint_1..7 order (rad).
+# Start at this pose. This application never moves to search for the target.
+observation_joints: null
+color: /camera/color/image_raw
+depth: /camera/aligned_depth_to_color/image_raw
+info: /camera/color/camera_info
+joint_states: /j2s7s300_driver/out/joint_state
+depth_scale: null  # m per stored unit. For 32FC1 metres set 1.0
+max_age: 6.0  # seconds from capture incl inference, must match mapper
+tf_tolerance: 0.025
+min_depth: 0.10
+max_depth: 2.0
+observations: 2
+scene_ttl: 90.0  # maximum age of oldest scan, static, access-controlled scene only
+task_timeout: 120.0
+stage_timeout: 60.0
+approach: 0.10
+lift: 0.14
+release_gap: 0.002
+speed_scale: 0.20
+# Calibrate on the non-v1 hand with instrumented empty and loaded trials.
+# Encoder units, per finger. Empty closure must be distinguishable from grip.
+finger_open: null
+finger_closed: null
+finger_tolerance: null
+min_resistance: null
+# Sorted rows [object width m, finger1, finger2, finger3] of expected loaded values.
+grip_curve: null
+# A closure goal slightly beyond expected contact, within the driver's measured
+# successful action tolerance. Aborted/stalled actions never count as success.
+contact_overtravel: null
+hardware_enabled: false
+max_tracking_error: null  # measured hardware trajectory tracking bound, rad (0, 0.05]
+vision:
+  device: cpu
+  yolo_weights: models/yolov8s.pt
+  dino_model: models/grounding-dino-tiny
+  yolo_conf: 0.35
+  dino_conf: 0.35
+  text_conf: 0.25
+  match_iou: 0.50
+  aliases: {}
+apriltag:
+  family: null  # e.g. tag36h11, match the actual print
+  id: null
+  tag_size: null
+  target: null
+  tag_T_object: null
+  object_size: null
+  max_reprojection_px: 1.5
+graspnet:
+  # An external, trusted, licensed checkout and RealSense checkpoint.
+  source: external/graspnet-baseline
+  checkpoint: models/checkpoint-rs.tar
+  sha256: 60680087c61cba2b6791614fef1519071e294f6dcaf99b3f581bb95f7c51a868
+  device: cpu
+  voxel: 0.003
+  score: 0.20
+  max_candidates: 8
+
