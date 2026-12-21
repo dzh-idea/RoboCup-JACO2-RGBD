@@ -1,22 +1,64 @@
 """After probe_moveit.py, validate both services on the isolated virtual arm only."""
 from copy import deepcopy
+from xml.etree import ElementTree
 
 import numpy as np
 import rospy
 from geometry_msgs.msg import Point
 from moveit_msgs.msg import PlanningSceneComponents as Parts
-from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
+from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene, GetPositionFK
 from sensor_msgs import point_cloud2
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Header
 
-from robocup_grasp.ros_scene import FINGERS, JOINTS, SUPPORT, TARGET, box, diff
+from robocup_grasp.kinova import trajectory
+from robocup_grasp.ros_scene import FINGERS, JOINTS, SUPPORT, TARGET, TIP, attachment, box, diff, matrix
 from robocup_grasp.srv import PlanStage, PlanStageRequest, UpdateMap
 
 
 def require(condition, detail):
     if not condition:
         raise RuntimeError(detail)
+
+
+def check_cartesian(plan, req, state):
+    """Exercise the actual planner and velocity contract without sending the result."""
+    semantic = ElementTree.fromstring(rospy.get_param("/robot_description_semantic"))
+    home = next(g for g in semantic.findall("group_state")
+                if g.get("group") == "arm" and g.get("name") == "Home")
+    named = {j.get("name"): float(j.get("value")) for j in home.findall("joint")}
+    req = deepcopy(req)
+    req.stage = "approach"
+    req.start = [named[j] for j in JOINTS]
+    target_state = deepcopy(state)
+    target_state.joint_state.position = list(target_state.joint_state.position)
+    for name, angle in named.items():
+        target_state.joint_state.position[target_state.joint_state.name.index(name)] = angle
+    # The named state is a verified endpoint of the preceding obstacle test.
+    target_state.joint_state.position[target_state.joint_state.name.index(JOINTS[1])] += .01
+    fk = rospy.ServiceProxy("/compute_fk", GetPositionFK)
+    desired = fk(Header(frame_id=req.frame), [TIP], target_state)
+    require(desired.error_code.val == 1, "could not obtain a reachable goal")
+    req.goal = desired.pose_stamped[0].pose
+    checked = plan(req)
+    require(checked.success, "Cartesian preview failed: " + checked.message)
+    jt = checked.trajectory.joint_trajectory
+    path = trajectory(jt, req.start, JOINTS, req.speed_scale)
+    require(len(path) >= 3 and np.isfinite(path).all(), "invalid Cartesian trajectory")
+    np.testing.assert_allclose(path[0], req.start, atol=.005, rtol=0)
+    # Query FK on the returned trajectory endpoint, independent of the IK solver.
+    # This is a planning residual. No measured robot pose is available here.
+    for name, angle in zip(JOINTS, path[-1]):
+        target_state.joint_state.position[target_state.joint_state.name.index(name)] = angle
+    endpoint = fk(Header(frame_id=req.frame), [TIP], target_state)
+    require(endpoint.error_code.val == 1, "endpoint FK failed")
+    delta = np.linalg.inv(matrix(req.goal)) @ matrix(endpoint.pose_stamped[0].pose)
+    distance = np.linalg.norm(delta[:3, 3])
+    rotation = np.arccos(np.clip((np.trace(delta[:3, :3])-1)/2, -1., 1.))
+    require(distance < .001 and rotation < .01, "unexpected Cartesian residual")
+    print("Cartesian IK and timed feedback contract", len(path), "samples",
+          jt.points[-1].time_from_start.to_sec(), "s, planned endpoint residual",
+          distance * 1e3, "mm", np.degrees(rotation), "deg")
 
 
 def main():
@@ -57,6 +99,23 @@ def main():
         require([o.id for o in get(mask).scene.world.collision_objects] == [SUPPORT],
                 "private preview leaked a hypothetical object")
         print("Virtual PlanStage speed refusal, hand clearance and isolated preview passed")
+        check_cartesian(plan, req, initial.robot_state)
+        release = deepcopy(req)
+        relative = np.eye(4)
+        relative[2, 3] = .18
+        release.stage = "release"
+        release.payload = attachment(relative, [.03]*3)
+        loaded = plan(release)
+        require(loaded.success, "attached-body preview failed: " + loaded.message)
+        release.payload.touch_links = []
+        refusal = plan(release)
+        require(not refusal.success and "attachment" in refusal.message,
+                "incomplete touch-link policy accepted")
+        world = get(mask).scene
+        require(not world.robot_state.attached_collision_objects
+                and [o.id for o in world.world.collision_objects] == [SUPPORT],
+                "hypothetical payload appeared in public planning scene")
+        print("Private payload preview and touch-link policy passed")
         stamp = rospy.wait_for_message("/joint_states", JointState, timeout=5).header.stamp
         cloud = point_cloud2.create_cloud_xyz32(Header(stamp=stamp, frame_id=frame), [(0., 0., .1)])
         cloud.fields[1].offset = 2

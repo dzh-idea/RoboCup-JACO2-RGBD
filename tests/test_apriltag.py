@@ -1,4 +1,4 @@
-"""JPEG marker decoding and synthetic calibration, independent of lab poses."""
+"""JPEG decoding and synthetic calibration, independent of lab poses."""
 import json
 from pathlib import Path
 import subprocess
@@ -7,6 +7,8 @@ import tempfile
 import unittest
 
 import numpy as np
+
+from handeye_fixture import EDGE, K, fixture, image_fixture, render, transform
 
 try:
     import cv2
@@ -18,57 +20,6 @@ if HAS_ARUCO:
     from robocup_grasp.apriltag import AprilTagDetector, TagReader, calibrate, tag_corners
     from robocup_grasp import geometry
     from robocup_grasp.validation import check_tag
-
-
-K = np.array([[840., 0, 320], [0, 835., 240], [0, 0, 1.]])
-EDGE = .08
-
-
-def transform(rv, xyz):
-    value = np.eye(4)
-    value[:3, :3] = cv2.Rodrigues(np.array(rv, float))[0]
-    value[:3, 3] = xyz
-    return value
-
-
-def fixture():
-    # Construct a consistent eye-in-hand experiment with a stationary target.
-    ee_camera = transform([.19, -.04, -.09], [.055, .012, .041])
-    world_tag = transform([.03, -.01, .28], [.36, .095, .12])
-    rng = np.random.default_rng(273)
-    tags = []
-    for i in range(25):
-        a = 2 * np.pi * i / 25
-        tilt = rng.uniform(.32, .49)
-        tag = transform([tilt*np.sin(a), tilt*np.cos(a), rng.uniform(-.22, .22)],
-                        [rng.uniform(-.021, .021), rng.uniform(-.012, .012), rng.uniform(.25, .30)])
-        tag[:3, 1:3] *= -1
-        tags.append(tag)
-    wrist = world_tag @ np.linalg.inv(tags) @ np.linalg.inv(ee_camera)
-    stamps = 1. + np.arange(25, dtype=float)
-    return dict(T_world_ee=wrist, T_camera_tag=np.stack(tags), stamp=stamps,
-                tf_stamp=stamps + .001, T_world_tag_reference=world_tag), ee_camera
-
-
-def render(tag):
-    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
-    marker = cv2.aruco.generateImageMarker(dictionary, 19, 512)
-    square = EDGE/2 * np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]])
-    points = square @ tag[:3, :3].T + tag[:3, 3]
-    pix = points @ K.T
-    uv = pix[:, :2] / pix[:, 2:]
-    src = np.float32([[0, 0], [512, 0], [512, 512], [0, 512]]) - .5
-    warp = cv2.getPerspectiveTransform(src, np.float32(uv * 3 + 1))
-    canvas = cv2.warpPerspective(marker, warp, (1920, 1440), borderValue=255)
-    gray = cv2.resize(canvas, (640, 480), interpolation=cv2.INTER_AREA)
-    return cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
-
-
-def image_fixture():
-    data, _ = fixture()
-    data.update(rgb=np.stack([render(tag) for tag in data.pop("T_camera_tag")]),
-                K=K, id=19, family="tag36h11", tag_size=EDGE)
-    return data
 
 
 @unittest.skipUnless(HAS_ARUCO, "install requirements-vision.txt for AprilTag tests")
@@ -88,6 +39,18 @@ class AprilTagTests(unittest.TestCase):
         self.assertEqual([i for i, _ in hits], [0])
         np.testing.assert_allclose(hits[0][1], corners, atol=2.)
         np.testing.assert_allclose(hits[0][1].mean(axis=0), corners.mean(axis=0), atol=2.)
+
+    def test_jpeg_corners_only(self):
+        # Include JPEG loss and an off-centre tag without distributing lab photos.
+        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+        image = np.full((720, 1280), 245, np.uint8)
+        image[310:438, 854:982] = cv2.aruco.generateImageMarker(dictionary, 0, 128)
+        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        self.assertTrue(ok)
+        rgb = cv2.cvtColor(cv2.imdecode(encoded, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+        hits = tag_corners(rgb, "tag36h11")
+        self.assertEqual([i for i, _ in hits], [0])
+        np.testing.assert_allclose(hits[0][1].mean(axis=0), [917.5, 373.5], atol=2.)
 
     def test_projected_object_and_selection(self):
         data, _ = fixture()
@@ -179,6 +142,8 @@ class AprilTagTests(unittest.TestCase):
                                 "--out", str(out)], text=True, capture_output=True, timeout=60)
             self.assertEqual(p.returncode, 0, p.stderr or p.stdout)
             fit = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(fit["provenance"], "synthetic")
+            self.assertEqual(fit["baseline"], "synthetic_reference")
             self.assertEqual(fit["count"], 25)
             self.assertEqual(len(fit["reprojection_px"]), 25)
             self.assertTrue(fit["passed"])

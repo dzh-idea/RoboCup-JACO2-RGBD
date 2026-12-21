@@ -1,5 +1,9 @@
 """Explicit Noetic wire-format check. Needs generated messages, no ROS master or motion."""
 import io
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import numpy as np
 import rospy
@@ -11,6 +15,9 @@ from std_msgs.msg import Header
 from robocup_grasp.ros_backend import RosBackend
 from robocup_grasp.ros_scene import TARGET, TIP, attachment, box, diff, digest, verify_box
 from robocup_grasp.srv import PlanStageRequest, PlanStageResponse, UpdateMapRequest, UpdateMapResponse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import probe_moveit as probe
 
 
 def roundtrip(msg):
@@ -26,7 +33,37 @@ def roundtrip(msg):
     return read
 
 
+def check_rejected_paths():
+    """A motion-plan success code cannot override an invalid interior sample."""
+    names = probe.JOINTS
+    controls = [probe.JointConstraint(joint_name=j, position=.04) for j in names]
+    req = probe.MotionPlanRequest(goal_constraints=[probe.Constraints(joint_constraints=controls)])
+    req.start_state.joint_state = probe.JointState(name=names, position=[0.]*7)
+    path = SimpleNamespace(joint_names=names, points=[
+        SimpleNamespace(positions=[angle]*7, time_from_start=rospy.Duration(i))
+        for i, angle in enumerate([0., .04])])
+
+    def planner(_):
+        response = SimpleNamespace(error_code=SimpleNamespace(val=probe.Code.SUCCESS),
+                                   trajectory=SimpleNamespace(joint_trajectory=path))
+        return SimpleNamespace(motion_plan_response=response)
+
+    def validate(robot_state):
+        joint = robot_state.joint_state.position[0]
+        return SimpleNamespace(valid=abs(joint-.02) > 1e-6, contacts=[])
+
+    with TemporaryDirectory() as tmp:
+        report = {}
+        assert not probe.checked_detour(req, planner, validate, report, Path(tmp))
+        assert len(report["replan_checks"]) == 3 and "detour_samples" not in report
+        assert all(r["collision"]["index"] == 1 for r in report["replan_checks"])
+        assert not (Path(tmp) / "detour.json").exists()
+        assert len(list(Path(tmp).glob("rejected_*.json"))) == 3
+    print("Interior collisions rejected on three nominally successful test trajectories")
+
+
 def run():
+    check_rejected_paths()
     print("Loaded", RosBackend.__name__, "without constructing an action client")
     stamp = rospy.Time.from_sec(123.)
     cloud = create_cloud_xyz32(Header(frame_id="world", stamp=stamp), [(0., 0., .1)])

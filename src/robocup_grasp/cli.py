@@ -20,13 +20,17 @@ def parse(args):
     p.add_argument("--target", help="single class or phrase on a real RGB observation")
     p.add_argument("--place", type=float, nargs=3, metavar=("X", "Y", "Z"))
     p.add_argument("--selector", help="leftmost, rightmost or x,y")
-    p.add_argument("--detector", choices=["joint", "yolo", "dino", "apriltag"], default="joint")
+    p.add_argument("--detector", choices=["joint", "yolo", "dino", "apriltag"],
+                   help="joint for RGB-D captures by default, apriltag to render a tagged box")
     p.add_argument("--generator", choices=["geometry", "graspnet"])
     p.add_argument("--graspnet-source", type=Path, help="trusted local baseline checkout")
     p.add_argument("--graspnet-checkpoint", type=Path, help="trusted RealSense checkpoint")
     p.add_argument("--sample", type=Path, help="recorded aligned RGB-D .npz")
     p.add_argument("--angle", type=float, default=0., help="fixture rotation in degrees")
     p.add_argument("--cylinder", action="store_true", help="use a synthetic cylindrical fixture")
+    p.add_argument("--obstacle", type=float, nargs=6, action="append", default=[],
+                   metavar=("X", "Y", "Z", "DX", "DY", "DZ"),
+                   help="fixed virtual box centre and full dimensions in metres, repeatable")
     p.add_argument("--enable-real-motion", action="store_true")
     p.add_argument("--out", type=Path, help="JSON report; optional matching SVG and joint path NPZ")
     a = p.parse_args(args)
@@ -34,14 +38,23 @@ def parse(args):
         p.error("hardware mode requires --enable-real-motion exclusively")
     if a.sample and a.mode != "offline":
         p.error("recordings are offline only")
+    if a.obstacle:
+        if a.sample or a.mode not in ("offline", "simulate"):
+            p.error("virtual obstacles require a generated fixture")
+        if any(not np.isfinite(b).all() or min(b[3:]) <= 0 for b in a.obstacle):
+            p.error("each obstacle needs a finite centre and positive dimensions")
     if (a.graspnet_source or a.graspnet_checkpoint) and a.generator != "graspnet":
         p.error("specify --generator graspnet when overriding its files")
     if a.mode in ("plan", "hardware") or a.sample:
+        a.detector = a.detector or "joint"
         if not (a.target and a.place and a.config) or a.angle or a.cylinder:
             p.error("real observations require --target, --place and --config; no synthetic options")
     else:
-        if a.target or a.selector or a.detector != "joint" or (a.config and a.generator != "graspnet"):
-            p.error("synthetic fixtures skip detection; use --sample for real inference")
+        if (a.target or a.selector or a.detector not in (None, "apriltag")
+                or (a.config and a.generator != "graspnet")):
+            p.error("use --sample for recorded observations or --detector apriltag for a tagged fixture")
+        if a.detector == "apriltag" and a.cylinder:
+            p.error("the synthetic AprilTag is mounted on the box only")
         if a.generator == "graspnet" and not a.config:
             p.error("supply --config with the graspnet section")
         if a.place is None:
@@ -133,14 +146,20 @@ def main(args=None):
                 cfg["generator"] = a.generator
                 cfg["graspnet"] = yaml.safe_load(a.config.read_text(encoding="utf-8"))["graspnet"]
                 add_network(cfg, a)
-            backend = Simulation(cfg, a.angle, a.cylinder)
+            obstacles = [(b[:3], b[3:]) for b in a.obstacle]
+            backend = Simulation(cfg, a.angle, a.cylinder, obstacles, tagged=a.detector == "apriltag")
         if backend is not None:
             mode = "plan" if a.mode == "offline" else a.mode
             report = Task(backend, cfg, a.place, mode, cancelled.is_set).run()
             report["mode"] = a.mode
             if isinstance(backend, Simulation):
-                report["source"] = "synthetic depth + MuJoCo kinematics; no detector or ROS"
+                report["source"] = ("synthetic RGB-D + AprilTag + MuJoCo kinematics; no ROS"
+                                    if backend.tagged else
+                                    "synthetic depth + MuJoCo kinematics; no detector or ROS")
                 report["generator"] = cfg.get("generator", "geometry")
+                if backend.obstacles:
+                    report["virtual_obstacles"] = [dict(centre_m=p, size_m=s)
+                                                   for p, s in backend.obstacles]
     except Exception as err:
         report = dict(status="failed", mode=a.mode, error=str(err) or type(err).__name__)
     text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False)

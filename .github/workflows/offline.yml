@@ -1,0 +1,49 @@
+name: Offline grasping and occupancy tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install standalone dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends liboctomap-dev libgl1
+          python -m pip install -r requirements.txt scipy==1.14.1 mujoco==4.2.0 ruff==0.17.8
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          python -m pip check
+      - name: Check Python modules
+        run: ruff check --select F,E9,B006,B007,B008,B012,B014,B023,B025,B028 src scripts tests docs
+      - name: Test the simulator, point operators and task state machine
+        run: python tests/run_offline.py --require-all
+      - name: Verify calibration and a loaded transfer over a wall
+        run: |
+          python tests/handeye_fixture.py --out runs/calibration.npz
+          python scripts/calibrate_handeye.py --samples runs/calibration.npz --out runs/fit.json
+          python scripts/arm_task.py --mode simulate --detector apriltag --angle 45 --obstacle .385 .11 .085 .2 .026 .17 --out runs/wall.json
+      - name: Build and test the C++ occupancy planner
+        run: |
+          cmake -S . -B build -DOCTOMAP_ONLY=ON
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure

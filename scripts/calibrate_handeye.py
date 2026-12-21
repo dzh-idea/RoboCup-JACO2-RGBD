@@ -14,6 +14,13 @@ from robocup_grasp.apriltag import TagReader, calibrate
 def run(samples, tf_tolerance, max_reprojection_px):
     errors = []
     with np.load(samples, allow_pickle=False) as data:
+        provenance = "unspecified"
+        if "synthetic" in data:
+            flag = data["synthetic"].item()
+            if type(flag) is not bool:
+                raise ValueError("synthetic must be a scalar bool")
+            if flag:
+                provenance = "synthetic"
         wrist, stamps, tf_stamps = data["T_world_ee"], data["stamp"], data["tf_stamp"]
         reference = data["T_world_tag_reference"] if "T_world_tag_reference" in data else None
         if ("rgb" in data) == ("T_camera_tag" in data):
@@ -36,6 +43,9 @@ def run(samples, tf_tolerance, max_reprojection_px):
         else:
             tags = data["T_camera_tag"]
     result = calibrate(wrist, tags, stamps, tf_stamps, reference, tf_tolerance)
+    result["provenance"] = provenance
+    if provenance == "synthetic" and reference is not None:
+        result["baseline"] = "synthetic_reference"
     result["input"] = "rectified RGB" if errors else "supplied tag poses"
     result["reprojection_px"] = errors
     return result

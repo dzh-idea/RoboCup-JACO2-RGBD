@@ -11,6 +11,7 @@ from math import atan2, ceil, cos, dist, isfinite, sin
 from pathlib import Path
 from xml.etree import ElementTree
 
+import numpy as np
 import rospy
 from geometry_msgs.msg import Point
 from moveit_msgs.msg import (Constraints, JointConstraint, MotionPlanRequest,
@@ -22,6 +23,7 @@ from sensor_msgs.msg import JointState, PointCloud2
 from std_msgs.msg import Header
 
 from robocup_grasp.srv import UpdateMap
+from robocup_grasp.geometry import deproject
 from robocup_grasp.kinova import CONTINUOUS, JOINTS
 
 
@@ -32,7 +34,7 @@ def require(condition, message):
 
 def connect(name, service):
     rospy.wait_for_service(name, timeout=10)
-    return rospy.ServiceProxy(name, service)
+    return rospy.ServiceProxy(name, service, persistent=service is GetStateValidity)
 
 
 def save(path, data):
@@ -102,6 +104,37 @@ def check_route(validate, states):
     return None
 
 
+def checked_detour(req, plan, valid, report, folder):
+    """Keep rejected paths separate from accepted ones. Bound stochastic retries."""
+    report["replan_checks"] = []
+    for attempt in range(1, 4):
+        response = plan(req).motion_plan_response
+        code = response.error_code.val
+        trial = {"code": code}
+        report["replan_checks"].append(trial)
+        report["replan_code"] = code
+        if code != Code.SUCCESS:
+            if code not in (Code.PLANNING_FAILED, Code.TIMED_OUT):
+                break
+            continue
+        trajectory = response.trajectory.joint_trajectory
+        states = list(samples(req, trajectory))
+        trial.update(samples=len(states), collision=check_route(valid, states))
+        if trial["collision"] is not None:
+            save_trajectory(folder / ("rejected_%d.json" % attempt), trajectory)
+            continue
+        save_trajectory(folder / "detour.json", trajectory)
+        report["detour_samples"] = len(states)
+        return True
+    return False
+
+
+def save_trajectory(path, trajectory):
+    save(path, dict(joints=trajectory.joint_names,
+                    positions=[p.positions for p in trajectory.points],
+                    time_s=[p.time_from_start.to_sec() for p in trajectory.points]))
+
+
 def synthetic_scan(frame, states):
     fk = connect("/compute_fk", GetPositionFK)
 
@@ -123,8 +156,13 @@ def synthetic_scan(frame, states):
 
     x, y, z = max(centres, key=clearance)
     require(clearance((x, y, z)) > 0.20, "choose a goal with a longer palm path")
-    points = [(x + i * 0.004, y + j * 0.004, z)
-              for i in range(-16, 17) for j in range(-16, 17)]
+    # Model a 33 x 33 synthetic depth patch, optical +Z down in the world.
+    # The surface is 400 mm below its camera with 4 mm lateral pixel pitch.
+    camera = np.diag([1., -1., -1., 1.])
+    camera[:3, 3] = [x, y, z + .4]
+    k = np.array([[100., 0., 16.], [0., 100., 16.], [0., 0., 1.]])
+    depth = np.full((33, 33), 400, np.uint16)
+    points = deproject(depth, k, .001, camera, {}).reshape(-1, 3)
     stamp = rospy.wait_for_message("/joint_states", JointState, timeout=5).header.stamp
     header = Header(frame_id=frame, stamp=stamp)
     return point_cloud2.create_cloud_xyz32(header, points), Point(x=x, y=y, z=z + 0.4)
@@ -144,18 +182,12 @@ def diagnostic(args):
     require(frame, "missing planning frame")
     req = make_request(scene.robot_state, args.goal)
 
-    def route(response, name):
-        trajectory = response.trajectory.joint_trajectory
-        states = list(samples(req, trajectory))
-        save(args.out / name, dict(joints=trajectory.joint_names,
-                                   positions=[p.positions for p in trajectory.points],
-                                   time_s=[p.time_from_start.to_sec() for p in trajectory.points]))
-        require(check_route(valid, states) is None, "planner returned a colliding path")
-        return states
-
     initial = plan(req).motion_plan_response
     require(initial.error_code.val == Code.SUCCESS, "no clear baseline")
-    old = route(initial, "baseline.json")
+    baseline = initial.trajectory.joint_trajectory
+    old = list(samples(req, baseline))
+    save_trajectory(args.out / "baseline.json", baseline)
+    require(check_route(valid, old) is None, "planner returned a colliding baseline")
     if args.synthetic:
         cloud, origin = synthetic_scan(frame, old)
     else:
@@ -172,16 +204,10 @@ def diagnostic(args):
     report = dict(frame=frame, source="synthetic" if args.synthetic else args.cloud_topic,
                   stamp_ns=result.stamp.to_nsec(), occupied_leaves=result.occupied,
                   baseline_samples=len(old), first_collision=contact)
-    updated = plan(req).motion_plan_response
-    code = updated.error_code.val
-    report["replan_code"] = code
-    if code == Code.SUCCESS:
-        report["detour_samples"] = len(route(updated, "detour.json"))
-    else:
-        require(code in (Code.PLANNING_FAILED, Code.TIMED_OUT),
-                "unexpected planner error {}".format(code))
+    report["verified"] = checked_detour(req, plan, valid, report, args.out)
     save(args.out / "result.json", report)
     print(json.dumps(report))
+    require(report["verified"], "no collision-free detour, diagnostic saved in result.json")
 
 
 if __name__ == "__main__":

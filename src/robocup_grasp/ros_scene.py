@@ -22,7 +22,7 @@ from std_msgs.msg import Header
 from tf.transformations import quaternion_matrix, quaternion_from_matrix
 
 from robocup_grasp.srv import UpdateMap
-from .geometry import deproject, estimate, rigid, check_stamp, project_lock
+from .geometry import deproject, estimate, rigid, check_extrinsic, check_stamp, project_lock
 from .kinova import JOINTS as JOINTS  # public to ROS feedback subscribers
 from .validation import check_tag, support_and_map
 
@@ -227,8 +227,7 @@ class Capture:
             cam = matrix(world.transform)
             wrist = cfg["mount"] == "eye_in_hand"
             expected = record["T_world_ee"] @ cfg["T_ee_camera"] if wrist else cfg["T_world_camera"]
-            if not np.allclose(cam, expected, atol=.002):
-                raise ValueError("TF inconsistent with measured camera extrinsics")
+            check_extrinsic(cam, expected)
             tf_time = world.header.stamp.to_sec()
             if not wrist and tf_time == 0.:  # verified static-camera extrinsic
                 tf_time = stamp.to_sec()

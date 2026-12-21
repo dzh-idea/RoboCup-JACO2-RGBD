@@ -1,0 +1,3 @@
+# Standalone RGB-D AprilTag fixture and MuJoCo simulation. No ROS or weights.
+-r requirements-sim.txt
+opencv-python==4.10.0.84

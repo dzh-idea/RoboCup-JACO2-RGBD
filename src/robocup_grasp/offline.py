@@ -2,7 +2,7 @@
 import numpy as np
 
 from . import geometry as geo
-from .task import HELD, STAGES, Plan, as_candidate, destination
+from .task import HELD, STAGES, Plan, above, as_candidate, destination
 from .validation import check_tag, support_and_map
 
 
@@ -13,8 +13,11 @@ def fixture_config():
 
 
 class Simulation:
-    def __init__(self, cfg, angle=0., cylinder=False, obstacles=()):
+    def __init__(self, cfg, angle=0., cylinder=False, obstacles=(), tagged=False):
         self.cfg = cfg
+        if tagged and cylinder:
+            raise ValueError("the tag fixture requires a box")
+        self.tagged = tagged
         self.angle = angle
         self.cylinder = cylinder
         self.obstacles = obstacles
@@ -29,12 +32,27 @@ class Simulation:
 
     def observe(self, log, recheck):
         self.counter += 1
-        sample = geo.synthetic_scene(self.angle, stamp=10.+self.counter, cylindrical=self.cylinder)
+        detection = None
+        if self.tagged:
+            from .tag_fixture import tagged_scene
+            sample, detection = tagged_scene(self.angle, stamp=10.+self.counter)
+        else:
+            sample = geo.synthetic_scene(self.angle, stamp=10.+self.counter, cylindrical=self.cylinder)
         obj = geo.estimate(**sample, config=self.cfg)
+        if detection is not None:
+            check_tag(detection, sample["T_world_camera"], obj)
         self.world = geo.deproject(*(sample[k] for k in ("depth","K","scale","T_world_camera")), self.cfg)
-        log.append(dict(source="synthetic depth + known mask bounds; no detector",
+        source = ("synthetic color + depth, AprilTag ROI" if self.tagged else
+                  "synthetic depth + known mask bounds; no detector")
+        log.append(dict(source=source,
                         size=obj.size.tolist(), axis=obj.pose[:3, 0].tolist(),
                         stamp=sample["stamp"], recheck=recheck))
+        if detection is not None:
+            hit = detection["selected"]
+            log[-1]["apriltag"] = dict(id=hit["id"], family=hit["family"],
+                                      reprojection_px=hit["reprojection_px"],
+                                      depth_disagreement_m=detection["depth_disagreement_m"],
+                                      depth_roi=sample["box"])
         self.sample, self.observation = sample, log[-1]
         return obj
 
@@ -65,11 +83,35 @@ class Simulation:
     def fk(self, q):
         return self.sim.fk(q)
 
-    def plan(self, *args, preview=False):
-        plan = Plan(*self.sim.plan(*args))
+    def plan(self, q, stage, goal, world, relative, width, preview=False):
+        from .simulator import ObstacleCollision
+        try:
+            plan = Plan(*self.sim.plan(q, stage, goal, world, relative, width))
+        except ObstacleCollision as error:
+            if stage != "transfer" or not self.obstacles:
+                raise
+            plan = self._overpass(q, goal, world, relative, width, str(error))
         if not preview:
-            self.pending = (args[1], plan)
+            self.pending = (stage, plan)
         return plan
+
+    def _overpass(self, q, goal, world, relative, width, reason):
+        """Try one bounded, fully checked lift, traverse and descent in simulation."""
+        start = self.fk(q)
+        bottom = min(p[2, 3] - abs(p[2, :3]) @ self.sim.half
+                     for p in (start @ relative, goal @ relative))
+        top = max(centre[2] + size[2]/2. for centre, size in self.obstacles)
+        rise = float(top + .015 - bottom)
+        if not 0. < rise <= .15:
+            raise ValueError("no bounded vertical detour for " + reason)
+        parts = [q[None, :]]
+        clearance = float("inf")
+        for waypoint in (above(start, rise), above(goal, rise), goal):
+            path, gap = self.sim.plan(parts[-1][-1], "transfer", waypoint, world, relative, width)
+            parts.append(path[1:])
+            clearance = min(clearance, gap)
+        return Plan(np.vstack(parts), clearance, detour=dict(
+            direct_rejection=reason, rise_m=rise, obstacle_top_m=float(top)))
 
     def verify(self, stage, q):
         if (not self.running or len(self.paths) >= len(STAGES)
@@ -122,8 +164,7 @@ def replay(path, detector, target, selector, place, cfg):
                 or float(f["scale"]) != cfg["depth_scale"]):
             raise ValueError("recorded frames, time, alignment or depth scale mismatch")
     expected = ee @ cfg["T_ee_camera"] if cfg["mount"] == "eye_in_hand" else cfg["T_world_camera"]
-    if not np.allclose(cam, expected, atol=.002):
-        raise ValueError("capture does not match calibrated extrinsic")
+    geo.check_extrinsic(cam, expected)
     if hasattr(detector, "set_intrinsics"):
         detector.set_intrinsics(k)
     report = detector.detect(rgb, stamp, target, selector)

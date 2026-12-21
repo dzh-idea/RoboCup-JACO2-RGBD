@@ -1,46 +1,18 @@
-# J2S7S300 运动学仿真与携物检查
+# MuJoCo 运动学仿真
 
-[simulator.py](../src/robocup_grasp/simulator.py) 在内存中生成 MuJoCo 模型。关节原点、固定轴 RPY、局部旋转轴和末端固定变换取自 Kinova 的 `kinova_description/urdf/j2s7s300.xacro`。原代码声明见 [Kinova BSD 许可](../reference/kinova-ros/LICENSE)。初始关节角及返回目标取自项目 [SRDF 的 Home 状态](../reference/kinova-ros/kinova_moveit/robot_configs/j2s7s300_moveit_config/config/j2s7s300.srdf)。
+[项目入口](../README.zh-CN.md) · [动画与曲线复现命令](../README.md#testing) · [独立 OctoMap 实验](octomap.md)
 
-## 模型与验证范围
+[仿真器](../src/robocup_grasp/simulator.py)在内存中生成 Kinova J2S7S300 的七轴运动链。关节原点、轴向、限位及 SRDF Home 来自 [Kinova ROS](../DEPENDENCIES.md)。连杆用胶囊体表示，三个滑动指垫用于接触检查，未仿真厂商手指完整机构或相机支架。
 
-- 关节 2、4、6 的范围分别为 47° 至 313°、30° 至 330°、65° 至 295°。其他四轴按 xacro 的 continuous 类型处理。使用 MuJoCo 前向运动学与雅可比，通过带阻尼的差分逆运动学求解各目标。没有真实电机或控制器参与。
-- 连杆用胶囊体近似。简化三指使用一侧一个、对侧两个平动指垫，双指间距 24 mm，最大净开口 110 mm。这些尺寸只描述测试夹具。模型没有复现指节联动、腕部相机外壳、连接线、摩擦、惯量和滑脱。
-- 预抓取和回 Home 采用关节插值，每步最大角变化 0.015 rad。接近、抬升、搬运、下降和撤离进行笛卡尔插值，每步平移不超过 3 mm。出现逆解失败、关节跳变或碰撞时拒绝整段。离散采样可能漏掉间隔内的接触。
-- MuJoCo 查询每个样本的碰撞，净空输出封顶 40 mm。允许物体在起落时接触桌面，闭合和持物阶段只允许三个指垫与目标接触。闭合与松开各检查 45 个开度样本。闭合时三处表面距离均须在 ±0.5 mm 内。
-- 持物时每步按 `T_world_ee @ T_ee_object` 更新包围盒或圆柱，松爪后把物体留在放置点。仿真不积分动力学，2 mm 释放间隙到支撑面的落稳过程由几何约束表示。仿真不检验真实抓力、视觉识别、MoveIt 或 OctoMap。
+## 离散采样
 
-## 复现
+- 关节 2、4、6 的范围分别为 47° 至 313°、30° 至 330°、65° 至 295°，其余四轴连续旋转。MuJoCo 提供正运动学与雅可比矩阵，逆解采用阻尼微分法。
+- 前往预抓取位姿及回位时，单轴插值间距不超过 0.015 rad。接近、抬升、转移、下降和撤离使用笛卡尔插值，每步平移不超过 3 mm。关节跳变、越限、逆解失败或碰撞会否决整段。
+- 闭合和释放各检查 45 个开度。模拟夹持要求三个指垫与目标表面间距均在 ±0.5 mm 内。报告中的净空上限为 40 mm。离散检查仍可能漏掉采样间接触。
+- 持物时每步以 `T_world_ee @ T_ee_object` 更新物体。释放间隙为 2 mm，落稳通过几何约束表示。没有动力学积分，也不预测摩擦或真实抓取成功率。
 
-以下命令在包根目录执行。使用独立环境安装 NumPy、SciPy、MuJoCo。本地验证使用 MuJoCo 4.2.0、SciPy 1.18.1。
+## 为什么要检查载荷
 
-```bash
-PYTHONPATH=src python -m unittest discover -s tests -p test_simulator.py -v
-python scripts/arm_task.py --mode simulate --place 0.37 0.22 0 --out runs/first.json
-python scripts/arm_task.py --mode simulate --place 0.29 -0.16 0 --out runs/second.json
-python scripts/arm_task.py --mode simulate --cylinder --place 0.37 0.22 0 --out runs/round.json
-```
+[同路径回归](../tests/test_simulator.py)对照空手与携物。即使张开的手和机械臂都能通过，物体也可能碰到隔板。合成场景的 `--obstacle` 接受轴对齐盒的中心与完整尺寸，单位米。只有带载转移与虚拟障碍相交时，[离线后端](../src/robocup_grasp/offline.py)才尝试一次高位绕行。额外抬升以 150 mm 为上限，目标是使物体底面高于障碍顶面 15 mm。每一段仍需通过原有逆解、限位和碰撞检查。障碍过高、接近失败或回程受阻都会淘汰候选。
 
-Windows PowerShell 下运行单元测试前设置 `$env:PYTHONPATH = "src"`，再执行 `python -m unittest discover -s tests -p test_simulator.py -v`。确认输出没有跳过 MuJoCo 用例。报告中的 `events` 记录夹持、附着、开爪、解除附着、撤离和返回。对应的 NPZ 存放各阶段的七轴采样位置，单位 rad，无时间参数，不能发送到设备。
-
-## 本地复测记录
-
-合成相机提供 480 × 400 对齐深度与真实值检测框，物体初始中心为 (0.40, 0, 0.04) m。表中放置点为世界系下物体底面中心。四组均完成附着、搬运、释放、解除附着、撤离和返回 Home。
-
-| 测试物 | 目标落点，m | 解除附着后的中心，m | 搬运段样本数 |
-| --- | --- | --- | --- |
-| 长方体，0° | (0.37, 0.22, 0) | (0.37, 0.22, 0.04) | 76 |
-| 长方体，45° | (0.37, 0.22, 0) | (0.37, 0.22, 0.04) | 76 |
-| 长方体，0° | (0.29, −0.16, 0) | (0.29, −0.16, 0.04) | 66 |
-| 圆柱 | (0.37, 0.22, 0) | (0.37, 0.22, 0.04) | 76 |
-
-### 同一条轨迹，空手与携物
-
-[test_same_path_empty_passes_loaded_fails](../tests/test_simulator.py) 先保存第一组搬运轨迹，再在两侧加入各 10 × 60 × 70 mm 的长方体。两者中心位于 (0.345, 0.11, 0.175) m 和 (0.425, 0.11, 0.175) m，通道宽 70 mm。测试先断言新旧场景生成的全部 76 个关节样本一致，再检查两种状态。
-
-| 载荷 | 实测结果 |
-| --- | --- |
-| 空手，夹爪打开，目标留在原桌面 | 全部样本通过，最小净空约 5.67 mm |
-| 夹持沿通道宽度方向约 91 mm 的长方体 | 搬运段被拒绝，报 `collision obstacle_0 / target`，首次报告的穿入约 2.54 mm |
-
-障碍物通过测试夹具直接加入 MuJoCo，未经过深度传感器或占据地图。该测试单独验证携物体积的影响。另有用例检查开合中途的指尖碰撞、放下后目标阻挡撤离、抓空、关节超限和无逆解。
+`docs/transfer.gif` 采用真实仿真关节样本的子集。右侧曲线按附着变换和物体尺寸回算底面高度，动画播放速度不代表真实机械臂速度。

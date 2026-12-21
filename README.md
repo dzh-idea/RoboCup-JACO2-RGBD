@@ -1,88 +1,132 @@
-# RoboCup · RGB-D grasping with a Kinova JACO2
+# Autonomous grasping with a 7-DoF Kinova JACO2
 
-[中文说明](README.zh-CN.md) · [Run the demo](#run-the-demo) · [Results](#what-was-tested) · [ROS setup](#ros-noetic-and-moveit) · [Hardware boundary](#hardware-boundary)
+[中文说明](README.zh-CN.md) · [Run the demo](#quick-start) · [Recorded RGB-D inference](docs/inference.md) · [ROS Noetic](docs/noetic.md)
 
-A seven-axis JACO2 uses a wrist-mounted RealSense D435 to localize a target, choose a three-finger grasp and plan a collision-checked transfer. The system checks the approach with the hand open and the return path with the object attached. A narrow gap can be safe for an empty hand and too small for its payload.
+**RoboCup@Home · National First Prize, 2025 RoboCup China Open · Manipulator Control Lead**
 
-![Grasp orientation changes as a box rotates. A separate OctoMap test reroutes a path by 80 mm around an obstacle.](docs/results/comparison.svg)
+A wrist-mounted RealSense D435 gives the JACO2 a view of the target, but that view changes as the arm approaches. This project uses ROS Noetic, eye-in-hand calibration and timestamped TF to keep the object in a common planning frame. It checks whether all three fingers can make contact and whether the arm can carry the object through the available space.
 
-**Left** · GraspNet proposals on two synthetic depth images, checked in MuJoCo. **Right** · A separate OctoMap regression with a swept box. The dashed route crosses the new obstacle. [Plot source](docs/render_results.py) · [Recorded runs](docs/results/)
+![Simulated JACO2 picks up a box and raises it over a wall. The chart follows the bottom of the payload during transfer.](docs/transfer.gif)
 
-## Run the demo
+The box would strike a 170 mm wall on the direct path. In this simulated run, the planner raised the payload an extra 45 mm and checked 108 joint configurations during transfer. The chart tracks the **bottom** of the box. The wrist-to-pad lines are visual guides. [Replay this run](#testing).
 
-The default run uses a synthetic RGB-D fixture and a known bounding box. It needs no ROS master, camera, model weights or robot. Use Python 3.12 in a fresh environment.
+## Quick start
 
-```bash
+Start with CPython 3.12. This CPU demo detects a tag in a generated RGB image, checks its pose against depth and completes a ten-stage pick and place in MuJoCo. It needs no ROS installation, model downloads or robot.
+
+```sh
 git clone https://github.com/dzh-idea/RoboCup-JACO2-RGBD.git
 cd RoboCup-JACO2-RGBD
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements-sim.txt
-python scripts/arm_task.py
-python scripts/arm_task.py --mode simulate --angle 45 --place 0.37 0.22 0 --out runs/box.json
+python -m pip install -r requirements.txt
+python scripts/arm_task.py --mode simulate --detector apriltag --angle 45 --obstacle .385 .11 .085 .2 .026 .17 --out runs/wall.json
 ```
 
-On Windows, activate the environment with `.\.venv\Scripts\Activate.ps1`. The first command returns `planned`. The second returns `simulated` and writes a JSON event log, an SVG view of the candidates and an NPZ trajectory. Choose a new output name on each run. Try `--angle 0` or `--cylinder` to change the target. The simulation checks kinematics and attachment transitions. It does not measure friction, contact force or slip.
+In Windows PowerShell, replace the activation line with `.\.venv\Scripts\Activate.ps1` or call `.\.venv\Scripts\python.exe` directly. CPython 3.8 is also supported for compatibility with Noetic.
 
-## What was tested
+Look for `"status": "simulated"`, `"payload": "released"` and two observations. The second comes after the pregrasp. The `transfer` event records why the direct path was rejected and how far the hand rose. An SVG shows the closing axes and an NPZ stores the seven joint angles at each sample. Use a fresh output name or omit `--out` to repeat the run.
 
-| Experiment | Result | Data and limits |
+## Competition system and my role
+
+**September 2024 – May 2025**
+
+I led manipulator control in a three-person subteam within a team of ten. I integrated the seven-axis JACO2, three-finger gripper and wrist camera, calibrated the camera against the end effector and unified the TF frames. I extended the perception pipeline from AprilTag localization to YOLO detections with depth and then to 6-DoF GraspNet proposals. I also integrated D435 point clouds into the MoveIt planning scene through OctoMap.
+
+| Original experiment | Result |
+| --- | --- |
+| Eye-in-hand consistency across 25 poses | Translation RMSE ≤ 2 mm and rotation error ≤ 0.5° |
+| Open3D preprocessing followed by region-of-interest and score filters in one test scene | 355 proposals reduced to 52, an 85.4% reduction |
+| AprilTag-assisted physical grasps across 10 object geometries | 24 of 25 successful (96%). Mean localization error ≤ 3 mm |
+| Separate autonomous GraspNet trials with a single object | 18 of 20 successful (90%) |
+
+These results describe the original physical system and its test scenes. The current package adds a reproducible simulation, optional Grounding DINO checks, CPU inference adapters and isolated planning tests. The two physical trial groups used different conditions and are reported separately.
+
+## How the robot decides to grasp
+
+```mermaid
+flowchart TD
+    D["Wrist D435 · RGB, aligned depth, CameraInfo"] --> S["Synchronize images and transforms"]
+    F["Wrist TF and hand–eye calibration"] --> S
+    S -->|RGB| R["AprilTag or YOLO with optional Grounding DINO"]
+    S -->|Depth and intrinsics| C["Point cloud in the planning frame"]
+    R -->|Image region| O["Fit support and target geometry"]
+    C --> O
+    O --> G["Geometric grasps or Open3D and GraspNet"]
+    G --> K["Transform grasp to TCP and wrist goals"]
+    K --> H["Check aperture and three-pad contact"]
+    C --> M["Filter robot and target points"]
+    O --> M
+    M -->|UpdateMap| V["OctoMap in the MoveIt planning scene"]
+    H --> T["Rank complete routes and recheck the grasp"]
+    T -->|PlanStage| P["MoveIt · IK, collision checks and timing"]
+    V --> P
+    P -->|Trajectory or rejection| T
+    T -->|Hardware interlocks| A["JACO2 and three-finger gripper"]
+    A -->|Joint and finger feedback| T
+```
+
+This diagram shows the ROS integration. The offline demo uses the same task stages with a separate MuJoCo backend. It models the arm with joint limits and collision capsules and represents the fingers with three moving pads. It checks kinematic contact and clearance. A rigid attachment carries the object after closure, so the demo cannot predict slip, grip force or physical grasp success.
+
+The main design decision is to evaluate the **whole route** before closing the hand. An otherwise feasible approach can leave the loaded hand unable to clear an obstacle. The task checks the exit and placement, observes the object again at the pregrasp and rejects a change in pose, support or contact geometry.
+
+## What the software tests establish
+
+| Input and test | Observed result | Endpoint |
 | --- | --- | --- |
-| Eye-in-hand calibration | 25 poses, 0.459 mm translation RMSE and 0.104° maximum rotation error | [Synthetic AprilTag fixture](docs/results/handeye-synthetic.json) |
-| YOLOv8s and Grounding DINO | Both models selected the same bottle, box IoU 0.9702 | [CPU inference](docs/results/joint.json) on one image. IoU measures detector agreement. |
-| GraspNet with Open3D | 344 decoded → 35 in the ROI → 12 above the score threshold | [Upstream RGB-D example](docs/results/graspnet-banana.json), in the camera frame before IK |
-| Grasp orientation | Both orientations completed simulated pick and place | [0°](docs/results/gn0.json) and [45°](docs/results/gn45.json), real network on synthetic depth |
-| Virtual JACO2 with MoveIt | 702 occupied leaves. The old route hit the map at sample 63 of 139. All 259 samples on the new route passed collision checks. | [Planning result](docs/results/virtual-moveit.json) with a synthetic obstacle and execution disabled |
-| Software regression | 71 tests passed on each of Python 3.8 and 3.12 in the full test environments | [Tests](tests/) cover stale transforms, ambiguous targets, gripper feedback, failed transfer and placement checks. |
+| GraspNet's recorded RGB-D example, YOLOv8s and Grounding DINO | 344 decoded candidates, 35 in the image region, 12 scoring at least 0.20 | Camera-frame predictions. The sample has no matching robot TF. |
+| Recorded cracker box, Grounding DINO, Open3D and pretrained GraspNet | 344 poses, 127 in the region, 74 above cutoff and 25 on the fitted top. The three-pad search reached its cap of eight. | [One command](docs/inference.md) transferred the fitted box to an empty virtual table and completed all ten MuJoCo stages. The original clutter and arm pose are outside this test. |
+| Generated 45° tagged box with Open3D and pretrained GraspNet on CPU | 21 decoded poses, 18 in the object mask, 15 passing the score cutoff and four three-pad candidates | Completed pick and place both with and without the simulated wall. |
+| Rendered AprilTags at 25 synthetic wrist poses | 0.464 mm translation RMSE and 0.103° maximum angular residual | [Calibration software test](docs/geometry.md) against a known virtual reference. |
+| Virtual JACO2, MoveIt and a cloud from synthetic depth | 676 occupied leaves. The original path hit the map at index 207 of 446 samples. All 529 samples on the detour passed. | One planning experiment with execution disabled. OMPL paths can vary. |
+| Standalone OctoMap swept-box test | A 40 mm tool passed a 100 mm opening. The 130 mm payload was blocked. | Collision regression independent of MoveIt and arm kinematics. |
 
-### Competition results
+## Run a different part of the system
 
-The project received a **National First Prize at the RoboCup China Open** as a team. Work on the manipulation subsystem covered JACO2 and D435 integration, eye-in-hand calibration, TF alignment, visual localization, grasp proposals and obstacle-aware planning.
+| Goal | Entry point and requirements |
+| --- | --- |
+| Preview without execution | `python scripts/arm_task.py` uses generated depth and a known image region. A successful preview returns `planned`. |
+| Run detector or GraspNet inference | [Model sources, hashes and CPU commands](docs/inference.md). External code, examples and weights are obtained separately. |
+| Calibrate or replay a capture | [Frames, units, calibration and NPZ format](docs/geometry.md). Replay stops at `geometry_only`. |
+| Build the ROS package and test obstacle avoidance | [Runtime dependencies](DEPENDENCIES.md) and [virtual MoveIt experiment](docs/noetic.md). Requires a dedicated planning scene. |
+| Inspect the task implementation | [Task state machine](src/robocup_grasp/task.py), [ROS backend](src/robocup_grasp/ros_backend.py), [MuJoCo model](src/robocup_grasp/simulator.py) and [service definitions](srv/). |
 
-The team recorded 24 successful AprilTag-assisted grasps in 25 trials across ten shapes, with mean localization error at most 3 mm. A separate single-object GraspNet experiment succeeded in 18 of 20 trials. The 25-pose calibration check had translation RMSE ≤ 2 mm and rotation error ≤ 0.5°. A representative scene retained 52 of 355 grasp proposals after filtering, an 85.4% reduction.
+The [device template](config/arm.example.yaml) deliberately leaves calibration and gripper measurements unset. Hardware execution is disabled by default. A physical installation needs measured camera and tool transforms, support bounds, verified joint and finger feedback, a compatible guarded driver and an independent commissioning procedure.
 
-These are historical hardware results. The original trial recordings, calibration pairs and team media are outside this repository. The software experiments above use separate inputs.
+## Testing
 
-## How a pick is planned
+The [offline runner](tests/run_offline.py) launches the demo in a temporary directory and checks the saved report, stage order and joint continuity. The lightweight environment skips optional PyTorch tests. With the full [CPU inference dependencies](docs/inference.md), add `--require-all` to reject skips. The [CI workflow](.github/workflows/offline.yml) also checks the calibration fixture and standalone C++ planner. Neural weights and ROS are separate tests.
 
-1. [Localize](docs/detection.md) with AprilTag or image detectors. Require matching RGB-D timestamps, frame names and transforms. Reject stale or ambiguous observations.
-2. [Generate grasps](docs/graspnet.md) from foreground geometry or a six-degree-of-freedom network proposal. Convert the parallel-jaw proposal into both finger-side assignments for the JACO2. Check the measured TCP and contact geometry.
-3. [Build the scene](docs/octomap.md) from the filtered depth cloud. Check the resulting OctoMap in MoveIt and plan each stage with the appropriate payload geometry.
-4. [Supervise the transfer](src/robocup_grasp/task.py). Reobserve before closing, require feedback and verify placement. Stop on an inconsistent state.
+All 87 offline tests passed on CPython 3.8 and 3.12 with the full test dependencies. They include rejection of stale transforms, invalid model inputs, missing finger feedback, empty trajectories and transfers that collide only when carrying an object.
 
-### Optional perception and tests
-
-Install the full dependencies in a separate Python 3.12 environment. Follow the [detector setup](docs/detection.md) and [GraspNet setup](docs/graspnet.md) to obtain the external code, sample data and checkpoints under their own terms.
-
-```bash
-python -m pip install -r requirements-graspnet.txt -r requirements-sim.txt
-PYTHONPATH=src python -m unittest discover -s tests -v
-python scripts/graspnet_probe.py --target banana --detector joint --rows runs/banana.npz
+```sh
+python tests/run_offline.py
 ```
 
-The public test for AprilTag corners uses a generated perspective-warped JPEG in place of a private photograph. It checks the tag ID, four corner positions and center within two pixels. The simulation-only installation can skip tests that need optional vision libraries. The model probe runs separately. It stops at camera-frame proposals because the upstream example lacks a matching wrist-to-base transform.
+To render the animation from the quick start, install Pillow in the same environment. Rendering needs an OpenGL context. The simulation itself runs headlessly.
 
-## ROS Noetic and MoveIt
-
-In a dedicated Ubuntu 20.04 catkin workspace, place this repository at `src/robocup_grasp`. Install the full [Kinova ROS stack and dependencies](DEPENDENCIES.md), then follow the [build steps](README.zh-CN.md#ros-部署). To exercise the virtual robot, use two sourced terminals in an isolated ROS graph.
-
-```bash
-# Terminal 1
-roslaunch robocup_grasp probe_moveit.launch
+```sh
+python -m pip install "Pillow>=10.1"
+python docs/render_transfer.py --report runs/wall.json --out runs/transfer.gif
 ```
 
-```bash
-# Terminal 2
-rosrun robocup_grasp probe_moveit.py --goal Home --synthetic --out runs/moveit-01
+![Simulated hand motion in the vertical plane and a separate OctoMap obstacle detour](docs/paths.svg)
+
+*Left* — The hand carries a box across a clear table and returns home. *Right* — A separate OctoMap test adds a block to a previously clear route. The tool center moves 80 mm sideways to pass it.
+
+To regenerate both plots, use CMake, a C++14 compiler and the OctoMap development library. Run a single-configuration build from the repository root.
+
+```sh
+python scripts/arm_task.py --mode simulate --detector apriltag --angle 45 --out runs/tagged.json
+cmake -S . -B build -DOCTOMAP_ONLY=ON
+cmake --build build
+ctest --test-dir build -V
+./build/octomap_probe runs/scan_
+python docs/render_results.py
 ```
 
-Check that the inserted obstacle intersects the baseline route and that the replanned path has valid endpoints and no sampled collisions. The exact sample count can vary. [OctoMap and planner details](docs/octomap.md)
+The final command writes `runs/paths.svg`. The CSV probe writes two files named `scan_baseline.csv` and `scan_detour.csv` under `runs/`. Use a fresh results directory to preserve earlier paths. For CMake versions before 3.20, run `ctest -V` inside the build directory.
 
-## Hardware boundary
+## Acknowledgments and rights
 
-The default demo never commands hardware. [Example configuration](config/arm.example.yaml) leaves site-specific transforms, limits and calibration values unset. Never substitute the synthetic calibration or simulation trajectory for measured hardware parameters. The [driver patch](docs/driver.md) and complete physical transfer still require validation on the intended setup.
-
-## Attribution
-
-The [Kinova reference files and license](reference/kinova-ros/LICENSE) are retained for comparison. Model weights, upstream GraspNet code and private calibration files are excluded. This repository is published for inspection. No open-source license is granted for the original project code.
-
+The integration builds on Kinova ROS, MoveIt, OctoMap, Open3D, GraspNet, OpenCV, Ultralytics, Grounding DINO and MuJoCo. The application retains its existing rights. No project-wide open-source license has been granted. See [third-party notices](THIRD_PARTY_NOTICES.md) and the [Kinova license](reference/kinova-ros/LICENSE).

@@ -22,6 +22,7 @@ class Plan:
     clearance: float
     command: object = None
     duration: float = 0.
+    detour: dict = None
 
     def check(self, q):
         a = np.asarray(self.path)
@@ -78,9 +79,12 @@ def poses(cand, dest, relative, cfg):
 
 def as_candidate(c, cfg):
     tcp = c.ee @ cfg["T_ee_tcp"]
-    return dict(ee=c.ee.tolist(), closing_axis=tcp[:3, 0].tolist(),
+    item = dict(ee=c.ee.tolist(), closing_axis=tcp[:3, 0].tolist(),
                 approach_axis=tcp[:3, 2].tolist(), width=float(c.width),
                 stability=float(c.stability))
+    if getattr(c, "proposal_index", None) is not None:
+        item["proposal_index"] = c.proposal_index
+    return item
 
 
 class Task:
@@ -269,7 +273,11 @@ class Task:
             # The executor raises on cancellation, stale feedback, timeout or failed motion.
             self.guard()
             feedback = self.io.perform(stage, plan)
-            self.event(stage, feedback=feedback)
+            outcome = dict(feedback=feedback, joint_samples=len(plan.path),
+                           clearance_m=float(plan.clearance))
+            if plan.detour is not None:
+                outcome["detour"] = plan.detour
+            self.event(stage, **outcome)
             if stage == "close":
                 if feedback != "grip_confirmed":
                     raise Blocked("grasp not confirmed; no lift")

@@ -1,49 +1,93 @@
-# 从对齐深度到三指抓取位姿
+# From pixels to a three-finger grasp
 
-实现见 [geometry.py](../src/robocup_grasp/geometry.py)。适用对象直立于已知高度的水平面，从上方能看到稳定的顶面及足够的轮廓。单次深度观测无法证明被遮挡一侧的形状。透明物体、堆叠物、细颈与主体截面差异大的瓶子、相互贴靠的同高物体以及明显倾斜的台面都需要额外视角或更完整的几何模型。
+## Frames and units
 
-## 输入与标定
+A matrix named `T_parent_child` maps a point expressed in the child frame **into** the parent frame. Every transform must be a right-handed 4 × 4 rigid transform. Use meters, radians and seconds unless a field explicitly states another unit. Saved image coordinates are pixels.
 
-- RGB、对齐深度和校正后的内参必须具有相同像素几何。检测框是原图左上含、右下不含的 `[x1, y1, x2, y2]`。深度图存放沿光轴的距离，`scale` 的单位为米/原始单位。用已知距离的平面核验尺度。
-- 像素反投影为 `[(u-cx)z/fx, (v-cy)z/fy, z]`，光学系 X 向右、Y 向下、Z 向前。所有 `T_parent_child` 都左乘列向量。手眼相机使用采集时刻的 `T_world_ee @ T_ee_camera`。刚体检查拒绝反射、缩放、非有限值和错误的齐次行。时间单位为秒，`tf_tolerance` 限定图像与 TF 时间差，`max_age` 限定观测年龄。
-- TCP 原点取工作开度下的接触中心，+Z 沿指尖接近目标的方向，+X 朝单指侧，+Y 沿双指排列方向，满足右手定则。用夹持量块与标志点测量该坐标系相对于末端链节的完整刚体变换，包括方向和位移。分别用不同宽度的量块复核接触、关节反馈及中心漂移，限定可用开度区间。仿真中 TCP 与末端重合，这个假设不能直接用于设备。
-
-## 观测的接受条件
-
-1. 过滤非有限值和深度量程外像素，将整帧投影到规划系。在检测框外围取与标定桌高一致的支持点，进行平面拟合和残差剔除。点数、面内展开程度、残差、桌高或倾角不合格即拒绝。
-2. 从桌面高度带上方的点构建四连通区域，相邻像素还须满足三维距离阈值。按框内支持像素选择主体。区域显著超框、贴图像边界、偏离检测或存在第二个显著前景时重新观测。只把实际选中的像素放入目标掩膜，其他障碍保留给场景处理。
-3. 用前景高度的第 98 百分位附近点估计顶面，检查局部法向，取顶面样本中位数确定相对桌面的高度。异常高点留在掩膜外。水平面上的主成分给出长轴，沿轴投影并补偿像素采样间距得到包围尺寸。
-4. 对两个主方向方差接近的轮廓，再检查多个方向的投影宽度。近圆轮廓按自由偏航处理，方形轮廓用最小面积矩形的边。无法确定对称性时退出。圆形包围体的世界坐标轴仅用于表示体积，候选方向从当前 TCP 投影生成。
-
-## 候选与筛选
-
-长方体分别尝试两条平面轴及各自的反向。圆柱从当前工具方向开始采样八个等价方位。每个姿态的 +Z 都沿负支撑面法线。由物体中心、实测高度和接触深度计算 TCP 中心，最后求 `T_world_ee = T_world_tcp @ inv(T_ee_tcp)`。
-
-| 参数 | 物理含义，单位均为米 |
+| Frame | Convention |
 | --- | --- |
-| `min_width`、`max_width` | 已验证的最小可夹宽度和最大净开口 |
-| `finger_clearance` | 每侧预留空间，用于检测开口、双指边缘与桌面余量 |
-| `pair_span` | 两个同侧指垫中心间距 |
-| `grasp_depth` | 接触中心相对顶面的下移距离 |
-| `finger_below_tcp` | 指尖最低点相对接触中心向下的距离 |
+| `frame` | Planning frame shared by TF, MoveIt, the support surface and the occupancy map. Its positive Z axis is up. |
+| `optical_frame` | The rectified color camera. Positive X points right, Y down and Z forward. |
+| `j2s7s300_end_effector` | The wrist reference for hand–eye calibration and forward kinematics. |
+| TCP | The hand's contact frame. Positive X points toward the single pad, Y runs along the paired pads and Z points toward the target. |
+| Object | Origin at the center of the fitted bounding volume. The long axis of an elongated footprint defines X, with sign ambiguity. |
+| Tag | Origin at the center of the printed square. X points right, Y up and Z out of the print when viewed from the front. |
 
-用可见轮廓向桌面拉伸的近似，检查单指和两个对指位置的材料支撑。评分考虑接触覆盖、开度余量以及局部法线与支撑法线的一致程度。运动学筛选再比较整条动作链的关节变化与净空。这个评分没有估计摩擦或力闭合。三处指垫不满足约束时直接失败。
+For a wrist-mounted camera, at the image timestamp,
 
-## 复现主轴变化
-
-在包根目录、依赖已安装的环境中运行。
-
-```bash
-PYTHONPATH=src python -m unittest discover -s tests -p test_geometry.py -v
-python scripts/arm_task.py --mode simulate --angle 0 --place 0.37 0.22 0 --out runs/yaw0.json
-python scripts/arm_task.py --mode simulate --angle 45 --place 0.37 0.22 0 --out runs/yaw45.json
+```text
+T_world_camera = T_world_ee @ T_ee_camera
+p_camera       = depth_m * inv(K) @ [u, v, 1]
+p_world        = R_world_camera @ p_camera + t_world_camera
+T_world_ee_goal = T_world_tcp_goal @ inv(T_ee_tcp)
 ```
 
-两次试验都从同一 Home 关节状态出发。合成长方体的标称长、宽、高为 90、42、80 mm。合成器直接提供框和深度，跳过检测。任务日志中的 `observations[].axis`、`candidates[selected].closing_axis` 与 `ee` 分别记录主轴、入选夹爪方向和末端目标。完整运动学仿真记录见 [simulation.md](simulation.md)。
+For a fixed camera, supply a measured `T_world_camera` instead. The depth conversion is `depth_m = raw_depth * depth_scale`. A meter-valued float depth image uses a scale of 1.0. Measure the conversion factor for integer depth data. The live path compares the camera transform from TF with the calibrated chain before using a frame.
 
-| 长方体转角 | 水平长轴 XY | 入选 TCP 的 +X 在 XY 上的投影 | 闭合跨度 | 抓取末端 XYZ |
-| --- | --- | --- | --- | --- |
-| 0° | (1, 0) | (0, 1) | 41.89 mm | (0.400, 0, 0.045) m |
-| 45° | (0.7071, 0.7071) | (0.7071, −0.7071) | 42.30 mm | (0.400, 0, 0.045) m |
+The [capture code](../src/robocup_grasp/ros_scene.py) requests the wrist and optical transforms at the color timestamp. It checks dynamic wrist TF coverage and rejects a depth or CameraInfo stamp outside the synchronization window. It expects depth registered to the color stream. If a supported distortion model is active, both images use the same rectification map and depth uses nearest-neighbor interpolation.
 
-两次均选择窄边闭合，接近轴均为 (0, 0, −1)。按无向对捏轴比较，主轴与夹持轴各旋转 45°。单指和双指在第二次试验中交换了接触面，有向 +X 变化为 −135°。这是两次独立规划的结果。三指结构的正反向需要各自通过接触及整条轨迹检查。
+The [runtime check](../src/robocup_grasp/geometry.py) rejects a discrepancy above 2 mm in Euclidean translation or 0.002 rad in relative rotation between the supplied extrinsic chain and TF. This is a test of transform agreement. The calibration experiment below measures residuals of a fixed target across a set of views. The two tests answer different questions.
+
+ROS geometry messages and SciPy use quaternion order `x, y, z, w`. MuJoCo uses `w, x, y, z`. RPY values in the Kinova model are converted from degrees when building the model. Joint samples use radians. See [REP 103](https://github.com/ros-infrastructure/rep/blob/master/rep-0103.rst) for ROS optical axes.
+
+## Hand–eye calibration
+
+For a repeatable test with no devices, run the following in the standalone environment.
+
+```sh
+python tests/handeye_fixture.py --out runs/calibration.npz
+python scripts/calibrate_handeye.py --samples runs/calibration.npz --out runs/fit.json
+```
+
+The [fixture](../tests/handeye_fixture.py) renders a fixed AprilTag from 25 synthetic wrist poses. OpenCV redetects the corners and solves each target pose. Against the known synthetic reference, one CPU run produced 0.464 mm translation RMSE and 0.103° maximum rotation residual. The report marks the source as `synthetic`. No simulated transform should be copied to a device configuration.
+
+### Recording a separate calibration set
+
+The [recorder](../scripts/capture_rgbd.py) uses an existing ROS camera stream, TF and a stationary joint feedback window. It waits for operator input and checks image timing, wrist motion and duplicate joint configurations. It sends no motion commands. The calibration target remains fixed while the wrist samples distinct rotations about multiple axes.
+
+Copy [arm.example.yaml](../config/arm.example.yaml) to a private `config/arm.local.yaml`. For calibration, set the planning and optical frames, color and CameraInfo topics, joint state topic, the measured tag family, numeric ID and printed black-square edge length, excluding the white border. The OpenCV build must provide `cv2.aruco.ArucoDetector`. Run the following only with an independently prepared data source.
+
+```sh
+python3 scripts/capture_rgbd.py --mode handeye --config config/arm.local.yaml --count 25 --out captures/handeye.npz
+python3 scripts/calibrate_handeye.py --samples captures/handeye.npz --out runs/handeye.json
+```
+
+The [solver](../src/robocup_grasp/apriltag.py) accepts at least 25 time-aligned `T_world_ee` matrices. Supply either rectified RGB observations with intrinsics and tag parameters, or `T_camera_tag` matrices. It rejects degenerate wrist rotations, duplicate poses, timestamp skew and ambiguous tag orientations. OpenCV's Park method estimates `T_ee_camera`. The check then computes `T_world_ee @ T_ee_camera @ T_camera_tag` for every pose without trimming outliers.
+
+An optional `T_world_tag_reference` supplies an independently known target pose. Without it, the script measures scatter around the fitted sample mean. The acceptance thresholds are a translational RMSE of at most 2 mm and a maximum angular residual of at most 0.5°. Residuals about a mean measure consistency. They cannot establish absolute positioning accuracy. A successful fit never sets `calibration_verified` in a device configuration.
+
+## Mapping a grasp to the arm
+
+The [network adapter](../src/robocup_grasp/graspnet_adapter.py) reads the seed and rotation in camera coordinates. It advances the seed along the predicted approach by the decoded grasp depth. The network's X, Y and Z directions become the TCP's Z, X and Y axes respectively. For a box, the closing axis must be within 15° of a fitted face normal. Center refinement is bounded by both two voxel widths and one sixth of the fitted width. The test projects the observed footprint to finger height, then checks material on the single-pad side and at both offsets on the opposing side. This assumes upright walls. It cannot reveal an occluded undercut.
+
+The resulting 6-DoF pose specifies a Cartesian target. The inverse tool transform gives an end-effector goal. Inverse kinematics solves for seven joint angles from a seed and rejects joint jumps, limit violations and collisions. The physical hand also needs a measured width-to-finger mapping and feedback thresholds. The three sliding collision pads in MuJoCo do not supply that calibration.
+
+## RGB-D replay
+
+After checking the mount, the camera, the gripper dimensions and the support plane, fill in the remaining fields in the local YAML. A standard replay sample is an NPZ with the following data.
+
+| Group | Fields |
+| --- | --- |
+| Optical measurements | `rgb` as H × W × 3 RGB8, aligned `depth` as H × W, 3 × 3 `K` and `scale` |
+| Frame chain | `frame`, `optical_frame`, `T_world_camera` and `T_world_ee` |
+| Time | `stamp`, `depth_stamp`, `tf_stamp`, plus `info_stamp` and `ee_tf_stamp` from the recorder |
+
+For a tagged box, also set the target name, measured dimensions and `tag_T_object`. The command below assumes a support at Z = 0 in a calibrated frame. Change the placement coordinates to a visible area inside the measured bounds. Capture and replay commands require your own inputs.
+
+```sh
+python3 scripts/capture_rgbd.py --mode replay --config config/arm.local.yaml --out captures/box.npz
+python3 scripts/arm_task.py --sample captures/box.npz --detector apriltag --target box --place 0.37 0.22 0 --config config/arm.local.yaml --out runs/replay.json
+```
+
+Replay checks the original timestamps and frame names. It rejects an inconsistent transform, depth scale or image shape. A good result reports `geometry_only`. A recording cannot be passed to a hardware or simulation executor. The generated [tagged fixture](../src/robocup_grasp/tag_fixture.py) is a separate simulation route. It uses synchronized virtual pinhole views with four color pixels per depth pixel along each axis and converts the detected ROI to the depth grid.
+
+## Geometry and contact checks
+
+1. The detector returns an image region. For a tag, the code projects all eight vertices of the measured box. A printed square alone would crop most of the object.
+2. [Geometry estimation](../src/robocup_grasp/geometry.py) deprojects valid depth, fits the local support and separates connected foreground components. A partial, merged or ambiguous object can stop the task.
+3. The estimator fits an upright volume from the visible footprint and top surface. It assumes a rigid object on a horizontal table. A circular footprint permits free yaw. A long axis constrains the approach for an elongated target.
+4. [Tag validation](../src/robocup_grasp/validation.py) independently checks the center, dimensions, upright axis and applicable yaw. The limits are 5 mm for center disagreement, 8 mm per dimension and 8° for orientation.
+5. The geometry generator searches signed closing axes. The [GraspNet adapter](../src/robocup_grasp/graspnet_adapter.py) uses the predicted approach and closing axes and checks the support around each of the three pad locations. Both routes reject grasps outside the configured aperture and clearance limits.
+6. [The task](../src/robocup_grasp/task.py) checks the full route before selecting a pose. It observes again at the pregrasp, confirms the same object, matches the signed contact frame and rechecks the remaining route before closing the fingers. The placement argument specifies the object's **bottom center**. The hand pose follows from the attachment transform.
+
+Occluded back surfaces, deformable objects and irregular cavities can invalidate the footprint approximation. Three kinematic contacts cannot establish frictional stability under load.

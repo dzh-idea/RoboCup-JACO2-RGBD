@@ -25,6 +25,10 @@ _PAD = .005
 _RANGE = .04
 
 
+class ObstacleCollision(ValueError):
+    """A checked path intersects a virtual obstacle, rather than the arm or table."""
+
+
 def _vec(values):
     return " ".join(str(float(x)) for x in values)
 
@@ -90,6 +94,7 @@ class Simulator:
 
     def __init__(self, obj, table_z, obstacles=()):
         self.initial = _HOME.copy()
+        self.half = obj.size / 2.
         self.model = _model(obj, table_z, obstacles)
         self.data = mj.MjData(self.model)
         self._hand = self.model.body("hand").id
@@ -153,7 +158,8 @@ class Simulator:
                         touched.add(other)
                     continue
             if distance <= 0:
-                raise ValueError("collision %s at %.6f m" % (" / ".join(sorted(pair)), distance))
+                problem = ObstacleCollision if any(g.startswith("obstacle_") for g in pair) else ValueError
+                raise problem("collision %s at %.6f m" % (" / ".join(sorted(pair)), distance))
             clearance = min(clearance, distance)
         if require_grip and len(touched) != 3:
             raise ValueError("incomplete simulated three-pad contact")

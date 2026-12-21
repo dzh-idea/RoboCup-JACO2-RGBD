@@ -64,23 +64,32 @@ def clean_cloud(camera_points, voxel):
     return valid.copy(), dict(input=len(pts), voxels=len(small.points), inliers=len(valid))
 
 
-def select_roi(rows, mask, k, threshold):
+def select_roi(rows, mask, k, threshold, evidence=None):
     """Network origin is a seed on a visible surface, not the contact centre."""
-    if not 0 <= threshold <= 1 or rows.ndim != 2 or rows.shape[1] != 17:
+    rows, mask, k = np.asarray(rows), np.asarray(mask), np.asarray(k, dtype=float)
+    if (not 0 <= threshold <= 1 or rows.ndim != 2 or rows.shape[1] != 17
+            or rows.dtype.kind not in "iuf"):
         raise ValueError("invalid GraspNet output or threshold")
+    if (mask.ndim != 2 or mask.dtype.kind != "b" or not mask.size or k.shape != (3, 3)
+            or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) <= 0
+            or not np.allclose(k[2], [0., 0., 1.])):
+        raise ValueError("invalid GraspNet mask or camera matrix")
     if not np.isfinite(rows).all():
         raise ValueError("nonfinite GraspNet predictions")
     h, w = mask.shape
     pts = rows[:,13:16]
-    uvz = pts @ np.asarray(k).T
-    uv = np.rint(uvz[:,:2]/np.maximum(uvz[:,2:], 1e-6)).astype(int)
+    uvz = pts @ k.T
+    uv = np.rint(uvz[:,:2] / np.maximum(uvz[:, 2:], 1e-6))
     x, y = uv.T
-    inside = (pts[:,2] > 0) & (x >= 0) & (x < w) & (y >= 0) & (y < h)
+    inside = (pts[:,2] > 1e-6) & (x >= 0) & (x < w) & (y >= 0) & (y < h)
     ok = np.flatnonzero(inside)
-    inside[ok] = mask[y[ok], x[ok]]
+    inside[ok] = mask[y[ok].astype(int), x[ok].astype(int)]
     keep = inside & (rows[:,0] >= threshold)
     selected = rows[keep]
     order = np.argsort(-selected[:,0], kind="stable")
+    if evidence is not None:
+        evidence.update(roi_indices=np.flatnonzero(inside),
+                        score_indices=np.flatnonzero(keep)[order])
     return selected[order], dict(decoded=len(rows), roi=int(inside.sum()), score=len(selected))
 
 
@@ -94,7 +103,9 @@ def adapt(rows, obj, world_camera, cfg, stats):
     limit = cfg["graspnet"]["max_candidates"]
     if type(limit) is not int or not 1 <= limit <= 64:
         raise ValueError("expected 1..64 GraspNet candidates")
-    for row in rows:
+    for index, row in enumerate(rows):
+        if np.shape(row) != (17,) or not np.isfinite(row).all():
+            raise ValueError("malformed GraspNet candidate")
         raw = np.eye(4)
         raw[:3, :3] = row[4:13].reshape(3,3)
         raw[:3, 3] = row[13:16]
@@ -165,7 +176,7 @@ def adapt(rows, obj, world_camera, cfg, stats):
                    for c in accepted):
                 failures["near_duplicate"] += 1
                 continue
-            accepted.append(Candidate(ee, width, float(np.clip(row[0], 0, 1))))
+            accepted.append(Candidate(ee, width, float(np.clip(row[0], 0, 1)), index))
             if len(accepted) >= limit:
                 break
         if len(accepted) >= limit:
@@ -184,11 +195,14 @@ class GraspNetwork:
         self.net, self.decode, self.epoch = load_model(net["source"], net["checkpoint"],
                                                       net["sha256"], self.device)
 
-    def predict(self, camera_points):
+    def predict(self, camera_points, evidence=None):
         import torch
         points, stats = clean_cloud(camera_points, self.cfg["graspnet"]["voxel"])
         ids = np.random.default_rng(7).choice(len(points), 20000, replace=len(points)<20000)
-        sample = torch.from_numpy(points[ids].astype(np.float32)[None]).to(self.device)
+        selected = points[ids].astype(np.float32)
+        if evidence is not None:
+            evidence.update(clean_camera_m=points, network_indices=ids)
+        sample = torch.from_numpy(selected[None]).to(self.device)
         with torch.inference_mode():
             output = self.net({"point_clouds":sample})
             rows = self.decode(output)[0].detach().cpu().numpy()

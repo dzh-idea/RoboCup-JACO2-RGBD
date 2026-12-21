@@ -1,4 +1,5 @@
 # Install only in a dedicated venv. CPU kernels work without CUDA.
+PyYAML>=6
 ultralytics==8.3.160
 # Noetic / Ubuntu 20.04 (Python 3.8)
 numpy==1.24.4 ; python_version == "3.8"

@@ -1,6 +1,7 @@
 """Single-observation tabletop geometry. All transforms map child to parent, in m."""
 
 from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 
@@ -21,6 +22,7 @@ class Candidate:
     ee: np.ndarray           # world_T_ee, not world_T_tcp
     width: float             # measured object span, before opening clearance
     stability: float         # geometric heuristic, not a probability
+    proposal_index: Optional[int] = None  # position in the filtered network rows
 
 
 def offline_config():
@@ -50,6 +52,17 @@ def rigid(matrix, name="transform"):
             or np.linalg.det(r) < 0):
         raise ValueError(name + " is not a right-handed rigid transform")
     return t
+
+
+def check_extrinsic(camera, expected):
+    """Compare transforms in metres and radians, independent of the world axes."""
+    measured = rigid(camera, "optical TF")
+    expected = rigid(expected, "calibrated camera extrinsic")
+    distance = np.linalg.norm(measured[:3, 3]-expected[:3, 3])
+    delta = expected[:3, :3].T @ measured[:3, :3]
+    angle = np.arccos(np.clip((np.trace(delta)-1.)/2, -1., 1.))
+    if distance > .002 or angle > .002:
+        raise ValueError("TF inconsistent with measured camera extrinsics")
 
 
 def check_stamp(stamp, tf_stamp, now, config):

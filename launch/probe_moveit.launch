@@ -18,6 +18,9 @@
     <arg name="allow_trajectory_execution" value="false"/>
     <arg name="joint_states_ns" value="/joint_states"/>
   </include>
+  <!-- The Kinova example leaves OMPL's edge resolution at its default.
+       Subdivide more finely when searching around a thin depth patch. -->
+  <param name="/move_group/arm/longest_valid_segment_fraction" value="0.0005"/>
   <param name="/move_group/octomap_resolution" type="double" value="$(arg resolution)"/>
   <rosparam param="/move_group/controller_list">[]</rosparam>
   <include file="$(find robocup_grasp)/launch/arm_scene.launch">

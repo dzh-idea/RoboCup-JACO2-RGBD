@@ -13,6 +13,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class EntryTests(unittest.TestCase):
+    def test_virtual_boxes_cannot_be_sent_to_a_real_backend(self):
+        from contextlib import redirect_stderr
+        import io
+        from robocup_grasp.cli import parse
+        wall = ["--obstacle", ".38", ".11", ".085", ".2", ".026", ".17"]
+        real = ["--config", "arm.local.yaml", "--target", "box", "--place", ".4", ".2", "0"]
+        with redirect_stderr(io.StringIO()):
+            for args in (["--mode", "plan"] + real + wall,
+                         ["--mode", "hardware", "--enable-real-motion"] + real + wall,
+                         ["--sample", "frame.npz"] + real + wall,
+                         wall[:-1] + ["nan"], wall[:-1] + ["0"]):
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    parse(args)
+
     def test_existing_inputs_and_evidence_are_never_truncated(self):
         from contextlib import redirect_stderr
         import io

@@ -14,6 +14,46 @@ if HAS_SIM:
 
 @unittest.skipUnless(HAS_SIM, "requires mujoco and scipy")
 class SimulatorTests(unittest.TestCase):
+    def test_transfer_detour_changes_with_obstacle_height(self):
+        from robocup_grasp.offline import Simulation, fixture_config
+        from robocup_grasp.task import Task
+        for height in (.1, .165, .185):
+            with self.subTest(height=height):
+                wall = ((.385, .11, height/2), (.20, .026, height))
+                cfg = fixture_config()
+                sim = Simulation(cfg, 45., obstacles=[wall])
+                result = Task(sim, cfg, [.37, .22, 0.], "simulate").run()
+                self.assertEqual(result["status"], "simulated", result)
+                self.assertEqual(result["payload"], "released")
+                move = next(e for e in result["events"] if e["stage"] == "transfer")
+                self.assertGreater(move["clearance_m"], 0.)
+                path = sim.paths["transfer"]
+                self.assertEqual(len(path), move["joint_samples"])
+                self.assertLessEqual(np.max(abs(np.diff(path, axis=0))), .055)
+                if height > cfg["lift"]:
+                    route = move["detour"]
+                    self.assertIn("obstacle_0", route["direct_rejection"])
+                    self.assertAlmostEqual(route["rise_m"], height+.015-cfg["lift"], places=4)
+                    rel = next(e["ee_T_object"] for e in result["events"] if e["stage"] == "attach")
+                    carries = np.asarray([sim.fk(q) @ rel for q in path])
+                    at_wall = np.abs(carries[:, 1, 3] - .11) <= .013
+                    self.assertTrue(at_wall.any())
+                    bottom = carries[:, 2, 3] - abs(carries[:, 2, :3]) @ sim.sim.half
+                    self.assertGreater(bottom[at_wall].min(), height+.014)
+                else:
+                    self.assertNotIn("detour", move)
+
+    def test_too_tall_obstacle_rejected_before_grasp(self):
+        from robocup_grasp.offline import Simulation, fixture_config
+        from robocup_grasp.task import Task
+        cfg = fixture_config()
+        wall = ((.385, .11, .17), (.2, .026, .34))
+        sim = Simulation(cfg, 45., obstacles=[wall])
+        result = Task(sim, cfg, [.37, .22, 0.], "simulate").run()
+        self.assertEqual(result["status"], "failed")
+        self.assertTrue(any("bounded vertical detour" in c["rejected"] for c in result["candidates"]))
+        self.assertFalse(sim.paths)
+
     def fixture(self, angle=0, cylindrical=False, place=(.37, .22, 0)):
         cfg = dict(geometry.offline_config(), T_ee_tcp=np.eye(4), approach=.1,
                    lift=.14, release_gap=.002)
