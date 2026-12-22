@@ -80,8 +80,9 @@ class Validation(unittest.TestCase):
         rows[:, 13:16] = [0.,0.,.52]
         rows[1,0] = .1
         rows[2,13] = .2
-        chosen, stats = select_roi(rows, self.obj.mask, self.frame["K"], .2)
-        self.assertEqual(stats, {"decoded":3,"roi":2,"score":1})
+        depth = self.frame["depth"] * self.frame["scale"]
+        chosen, stats = select_roi(rows, self.obj.mask, self.frame["K"], .2, depth)
+        self.assertEqual(stats, dict(decoded=3, roi=2, scored=1, rejected_depth=0, score=1))
         proposals = adapt(chosen, self.obj, self.frame["T_world_camera"], cfg, stats)
         self.assertEqual(len(proposals),2)
         np.testing.assert_allclose(proposals[0].ee[:3,3],[.4,0,.045])

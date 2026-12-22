@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1070" height="420" viewBox="0 0 1070 420" font-family="Arial, sans-serif">
+<title>Simulated fingertip clearance between two arm waypoints</title>
+<rect width="1070" height="420" rx="16" fill="#f5f9fb"/>
+<text x="34.0" y="41.0" fill="#173142" font-size="26" text-anchor="start" font-weight="700">A fingertip can graze an obstacle between two clear waypoints</text>
+<text x="34.0" y="72.0" fill="#435f70" font-size="17" text-anchor="start" font-weight="400">MuJoCo   /   Joint 1 returns 14 mrad toward home   /   Signed distance to a 1 mm obstacle</text>
+<rect x="108" y="185" width="910" height="155" fill="#ffede4"/>
+<path d="M108 107.5h910" stroke="#d7e3e8" stroke-width="1.3"/>
+<text x="94.0" y="112.5" fill="#435f70" font-size="15" text-anchor="end" font-weight="400">0.10</text>
+<path d="M108 146.2h910" stroke="#d7e3e8" stroke-width="1.3"/>
+<text x="94.0" y="151.2" fill="#435f70" font-size="15" text-anchor="end" font-weight="400">0.05</text>
+<path d="M108 185.0h910" stroke="#9fb4bf" stroke-width="1.3"/>
+<text x="94.0" y="190.0" fill="#435f70" font-size="15" text-anchor="end" font-weight="400">0.00</text>
+<path d="M108 223.8h910" stroke="#d7e3e8" stroke-width="1.3"/>
+<text x="94.0" y="228.8" fill="#435f70" font-size="15" text-anchor="end" font-weight="400">-0.05</text>
+<path d="M108 262.5h910" stroke="#d7e3e8" stroke-width="1.3"/>
+<text x="94.0" y="267.5" fill="#435f70" font-size="15" text-anchor="end" font-weight="400">-0.10</text>
+<path d="M108 301.2h910" stroke="#d7e3e8" stroke-width="1.3"/>
+<text x="94.0" y="306.2" fill="#435f70" font-size="15" text-anchor="end" font-weight="400">-0.15</text>
+<path d="M108 340.0h910" stroke="#d7e3e8" stroke-width="1.3"/>
+<text x="94.0" y="345.0" fill="#435f70" font-size="15" text-anchor="end" font-weight="400">-0.20</text>
+<text x="94.0" y="93.0" fill="#435f70" font-size="14" text-anchor="end" font-weight="400">mm</text>
+<text x="108.0" y="375.0" fill="#435f70" font-size="16" text-anchor="middle" font-weight="400">0%</text>
+<text x="335.5" y="375.0" fill="#435f70" font-size="16" text-anchor="middle" font-weight="400">25%</text>
+<text x="563.0" y="375.0" fill="#435f70" font-size="16" text-anchor="middle" font-weight="400">50%</text>
+<text x="790.5" y="375.0" fill="#435f70" font-size="16" text-anchor="middle" font-weight="400">75%</text>
+<text x="1018.0" y="375.0" fill="#435f70" font-size="16" text-anchor="middle" font-weight="400">100%</text>
+<text x="563.0" y="403.0" fill="#435f70" font-size="17" text-anchor="middle" font-weight="400">Progress along the joint interval</text>
+<polyline points="108.00,133.13 117.10,142.06 126.20,150.75 135.30,159.21 144.40,167.42 153.50,175.39 162.60,183.11 171.70,190.59 180.80,197.83 189.90,204.81 199.00,211.55 208.10,218.03 217.20,224.27 226.30,230.24 235.40,235.97 244.50,241.44 253.60,246.65 262.70,251.60 271.80,256.30 280.90,260.74 290.00,264.91 299.10,268.95 308.20,272.99 317.30,277.03 326.40,281.08 335.50,285.13 344.60,289.19 353.70,293.18 362.80,296.91 371.90,300.38 381.00,303.58 390.10,306.51 399.20,309.18 408.30,311.58 417.40,313.70 426.50,315.56 435.60,317.15 444.70,318.47 453.80,319.52 462.90,320.30 472.00,320.80 481.10,321.04 490.20,321.01 499.30,320.70 508.40,320.14 517.50,319.50 526.60,318.87 535.70,318.24 544.80,317.60 553.90,316.97 563.00,316.34 572.10,315.70 581.20,315.07 590.30,314.44 599.40,313.81 608.50,313.17 617.60,312.54 626.70,311.91 635.80,311.28 644.90,310.65 654.00,310.02 663.10,309.39 672.20,308.75 681.30,308.12 690.40,307.49 699.50,306.86 708.60,306.23 717.70,305.60 726.80,304.91 735.90,303.97 745.00,302.76 754.10,301.28 763.20,299.53 772.30,297.52 781.40,295.24 790.50,292.69 799.60,289.88 808.70,286.80 817.80,283.46 826.90,279.86 836.00,275.99 845.10,271.86 854.20,267.47 863.30,262.82 872.40,257.91 881.50,252.75 890.60,247.32 899.70,241.64 908.80,235.71 917.90,229.52 927.00,223.08 936.10,216.39 945.20,209.45 954.30,202.26 963.40,194.82 972.50,187.14 981.60,179.22 990.70,171.05 999.80,162.64 1008.90,154.00 1018.00,145.11" fill="none" stroke="#173142" stroke-width="4"/>
+<circle cx="108.0" cy="133.13" r="7" fill="#00766d" stroke="white" stroke-width="2"/>
+<text x="108.0" y="117.1" fill="#00766d" font-size="18" text-anchor="start" font-weight="700">+0.067 mm</text>
+<circle cx="563.0" cy="316.34" r="7" fill="#b54b22" stroke="white" stroke-width="2"/>
+<text x="563.0" y="300.3" fill="#b54b22" font-size="18" text-anchor="middle" font-weight="700">-0.169 mm</text>
+<circle cx="1018.0" cy="145.11" r="7" fill="#00766d" stroke="white" stroke-width="2"/>
+<text x="1018.0" y="129.1" fill="#00766d" font-size="18" text-anchor="end" font-weight="700">+0.051 mm</text>
+<text x="126.0" y="284.0" fill="#b54b22" font-size="16" text-anchor="start" font-weight="700">Penetration</text>
+</svg>

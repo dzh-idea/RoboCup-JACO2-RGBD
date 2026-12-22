@@ -90,28 +90,43 @@ class Simulation:
         except ObstacleCollision as error:
             if stage != "transfer" or not self.obstacles:
                 raise
-            plan = self._overpass(q, goal, world, relative, width, str(error))
+            plan = self._overpass(q, goal, world, relative, width, error)
         if not preview:
             self.pending = (stage, plan)
         return plan
 
-    def _overpass(self, q, goal, world, relative, width, reason):
-        """Try one bounded, fully checked lift, traverse and descent in simulation."""
+    def _overpass(self, q, goal, world, relative, width, collision):
+        """Raise only for obstacles actually hit. Recheck every object on each leg."""
+        from .simulator import ObstacleCollision
         start = self.fk(q)
         bottom = min(p[2, 3] - abs(p[2, :3]) @ self.sim.half
                      for p in (start @ relative, goal @ relative))
-        top = max(centre[2] + size[2]/2. for centre, size in self.obstacles)
-        rise = float(top + .015 - bottom)
-        if not 0. < rise <= .15:
-            raise ValueError("no bounded vertical detour for " + reason)
-        parts = [q[None, :]]
-        clearance = float("inf")
-        for waypoint in (above(start, rise), above(goal, rise), goal):
-            path, gap = self.sim.plan(parts[-1][-1], "transfer", waypoint, world, relative, width)
-            parts.append(path[1:])
-            clearance = min(clearance, gap)
-        return Plan(np.vstack(parts), clearance, detour=dict(
-            direct_rejection=reason, rise_m=rise, obstacle_top_m=float(top)))
+        hit = collision.obstacle
+        rise = 0.
+        blockers = []
+        # A new attempt requires a strictly higher obstruction. The 150 mm
+        # vertical limit and the finite number of objects bound this search.
+        while hit not in blockers:
+            centre, size = self.obstacles[hit]
+            top = float(centre[2] + size[2]/2.)
+            if not rise < top + .015 - bottom <= .15:
+                break
+            rise = float(top + .015 - bottom)
+            blockers.append(hit)
+            parts = [q[None, :]]
+            clearance = float("inf")
+            try:
+                for waypoint in (above(start, rise), above(goal, rise), goal):
+                    path, gap = self.sim.plan(parts[-1][-1], "transfer", waypoint, world, relative, width)
+                    parts.append(path[1:])
+                    clearance = min(clearance, gap)
+            except ObstacleCollision as error:
+                hit = error.obstacle
+                continue
+            return Plan(np.vstack(parts), clearance, detour=dict(
+                direct_rejection=str(collision), rise_m=rise, obstacle_top_m=top,
+                obstacle_indices=blockers))
+        raise ValueError("no bounded vertical detour for " + str(collision))
 
     def verify(self, stage, q):
         if (not self.running or len(self.paths) >= len(STAGES)

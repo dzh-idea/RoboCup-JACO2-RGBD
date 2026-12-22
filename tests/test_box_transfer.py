@@ -88,6 +88,33 @@ class TransferTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no scored proposal"):
             transfer(xyz, mask, frame["box"], frame["K"], rows, cfg, [.37, .22, 0], {})
 
+    def test_occluded_or_floating_seed_never_reaches_the_arm(self):
+        frame, xyz, mask = scene(45.)
+        cfg = dict(score=.2, max_candidates=8, voxel=.003)
+        for dz in (.012, -.012):
+            rows = proposal(45.)
+            # Same projected pixel, same score and orientation, different Z.
+            rows[0, 13:16] *= (rows[0, 15]+dz)/rows[0, 15]
+            evidence = {}
+            with self.subTest(dz=dz), self.assertRaisesRegex(ValueError, "top-face depth"):
+                transfer(xyz, mask, frame["box"], frame["K"], rows, cfg, [.32, .2, 0], evidence)
+            self.assertFalse(any(key.startswith("joint_") for key in evidence))
+
+    @unittest.skipUnless(HAS_SIM, "requires MuJoCo")
+    def test_network_row_controls_grasp_depth_and_empty_set_vetoes_motion(self):
+        from check_recorded_choice import check
+        frame, xyz, mask = scene(31.)
+        rows = np.repeat(proposal(31.), 2, axis=0)
+        rows[:, 0] = [.92, .53]
+        rows[:, 3] = [.022, .038]
+        cfg = dict(score=.2, max_candidates=8, voxel=.003)
+        data = dict(decoded=rows, score_indices=np.array([0, 1]), roi_score=rows)
+        report = transfer(xyz, mask, frame["box"], frame["K"], rows, cfg, [.32, .2, 0], data)
+        result = check(dict(simulation=report), data, cfg)
+        self.assertEqual(result["decoded_index"], 0)
+        self.assertAlmostEqual(result["contact_shift_mm"], 16., places=4)
+        self.assertEqual(result["empty_motion_stages"], 0)
+
     @unittest.skipUnless(HAS_SIM, "requires MuJoCo")
     def test_closed_virtual_route_and_failed_destination(self):
         frame, xyz, mask = scene(45.)
@@ -105,6 +132,9 @@ class TransferTests(unittest.TestCase):
         self.assertEqual([e["stage"] for e in result["events"] if "feedback" in e], list(STAGES))
         for stage in STAGES:
             self.assertEqual(evidence["joint_" + stage].shape[1], 7)
+            self.assertEqual(evidence["fk_" + stage].shape, (len(evidence["joint_" + stage]), 4, 4))
+        grip = next(item for item in result["events"] if item["stage"] == "relocked")
+        np.testing.assert_allclose(evidence["fk_close"][-1], grip["ee"], atol=.0001)
         views = result["observations"]
         self.assertEqual([x["recheck"] for x in views], [False, True])
         self.assertNotEqual(views[0]["virtual_T_camera"], views[1]["virtual_T_camera"])
@@ -138,7 +168,7 @@ class FrameTests(unittest.TestCase):
         k = frame["K"]
         for roi, intrinsics in ((mask.astype(int), k), (mask, np.eye(4)), (mask, k*np.nan)):
             with self.assertRaises(ValueError):
-                select_roi(rows, roi, intrinsics, .2)
+                select_roi(rows, roi, intrinsics, .2, frame["depth"]*frame["scale"])
 
     def test_evidence_maps_sorted_scores_back_to_raw_rows(self):
         rows = np.repeat(proposal(0.), 4, axis=0)
@@ -146,7 +176,7 @@ class FrameTests(unittest.TestCase):
         rows[-1, 13] = 1.
         frame, _, mask = scene(0.)
         evidence = {}
-        selected, _ = select_roi(rows, mask, frame["K"], .2, evidence)
+        selected, _ = select_roi(rows, mask, frame["K"], .2, frame["depth"]*frame["scale"], evidence)
         np.testing.assert_array_equal(evidence["roi_indices"], [0, 1, 2])
         np.testing.assert_array_equal(evidence["score_indices"], [1, 0])
         np.testing.assert_array_equal(selected, rows[evidence["score_indices"]])

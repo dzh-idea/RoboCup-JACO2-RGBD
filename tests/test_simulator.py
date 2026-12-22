@@ -54,6 +54,26 @@ class SimulatorTests(unittest.TestCase):
         self.assertTrue(any("bounded vertical detour" in c["rejected"] for c in result["candidates"]))
         self.assertFalse(sim.paths)
 
+    def test_overpass_depends_on_colliding_obstacles_only(self):
+        from robocup_grasp.offline import Simulation, fixture_config
+        from robocup_grasp.task import Task
+
+        def wall(y, height):
+            return ((.385, y, height/2), (.20, .020, height))
+
+        remote = ((.69, .30, .17), (.020, .020, .34))
+        for obstacles, hits, rise in (([wall(.11, .17), remote], [0], .045),
+                                      ([remote, wall(.11, .17)], [1], .045),
+                                      ([wall(.075, .166), wall(.155, .185)], [0, 1], .060)):
+            with self.subTest(obstacles=obstacles):
+                cfg = fixture_config()
+                cell = Simulation(cfg, 45., obstacles=obstacles)
+                report = Task(cell, cfg, [.37, .22, 0.], "simulate").run()
+                self.assertEqual(report["status"], "simulated", report)
+                move = next(e for e in report["events"] if e["stage"] == "transfer")
+                self.assertEqual(move["detour"]["obstacle_indices"], hits)
+                self.assertAlmostEqual(move["detour"]["rise_m"], rise, places=4)
+
     def fixture(self, angle=0, cylindrical=False, place=(.37, .22, 0)):
         cfg = dict(geometry.offline_config(), T_ee_tcp=np.eye(4), approach=.1,
                    lift=.14, release_gap=.002)
@@ -104,6 +124,36 @@ class SimulatorTests(unittest.TestCase):
         self.assertGreater(narrow.check_empty(transfer, obj.pose), .005)
         with self.assertRaisesRegex(ValueError, "collision obstacle_.*target"):
             narrow.plan(*args)
+
+    def test_short_return_segment_touches_only_between_knots(self):
+        obj, sim, c, *_ = self.fixture()
+        # A 1 mm feature grazes the single finger halfway through a 14 mrad
+        # final yaw. Both original waypoints clear the obstacle.
+        end = sim.initial
+        start = end.copy()
+        start[0] += .014
+        obstacle = ((.26201064, -.15528251, .51936603), (.001, .001, .001))
+        blocked = Simulator(obj, 0., [obstacle])
+        for q in (start, end):
+            self.assertGreater(blocked.check_empty([q], obj.pose), 0.)
+        self.assertEqual(len(sim._path(start, "standby", None)), 2)
+        for path in ([(start+end)/2], [start, end]):
+            with self.assertRaisesRegex(ValueError, "collision obstacle_0 / tip1"):
+                blocked.check_empty(path, obj.pose)
+        with self.assertRaisesRegex(ValueError, "collision obstacle_0 / tip1"):
+            blocked.plan(start, "standby", None, obj.pose, None, c.width)
+
+    def test_joint_intervals_preserve_midpoints_and_spacing(self):
+        from robocup_grasp.simulator import _collision_samples
+        knots = np.zeros((4, 7))
+        knots[:, 2] = [0., .011, .065, .03]
+        samples = _collision_samples(knots)
+        self.assertLessEqual(np.abs(np.diff(samples, axis=0)).max(), .008)
+        for point in np.vstack([knots, (knots[1:]+knots[:-1])/2]):
+            self.assertLess(np.linalg.norm(samples-point, axis=1).min(), 1e-9)
+        for bad in ([], [np.zeros(6)], [np.full(7, np.nan)], [np.zeros(7), np.full(7, 9.)]):
+            with self.assertRaises(ValueError):
+                _collision_samples(bad)
 
     def test_limits_collision_and_infeasible_goal(self):
         obj, sim, c, dest, rel, goals = self.fixture()

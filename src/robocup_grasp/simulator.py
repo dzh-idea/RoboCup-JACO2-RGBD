@@ -28,6 +28,31 @@ _RANGE = .04
 class ObstacleCollision(ValueError):
     """A checked path intersects a virtual obstacle, rather than the arm or table."""
 
+    def __init__(self, message, obstacle):
+        super().__init__(message)
+        self.obstacle = obstacle
+
+
+def _collision_samples(path):
+    """Keep the planned knots, plus each midpoint and at most 8 mrad steps."""
+    q = np.asarray(path, dtype=float)
+    if q.ndim != 2 or q.shape[1] != 7 or not len(q) or not np.isfinite(q).all():
+        raise ValueError("expected a nonempty path of seven finite joint angles")
+    if len(q) == 1:
+        return q
+    span = np.max(np.abs(np.diff(q, axis=0)), axis=1)
+    if np.any(span > 2*np.pi):
+        raise ValueError("ambiguous multi-turn segment")
+    # Even subdivision always includes the midpoint, including short moves.
+    steps = 2*np.maximum(1, np.ceil(span/.016).astype(int))
+    knots = np.r_[0, np.cumsum(steps)]
+    dense = np.empty((knots[-1]+1, 7))
+    dense[-1] = q[-1]
+    segment = np.repeat(np.arange(len(steps)), steps)
+    f = (np.arange(knots[-1]) - knots[segment]) / steps[segment]
+    dense[:-1] = q[segment] + f[:, None]*(q[segment+1]-q[segment])
+    return dense
+
 
 def _vec(values):
     return " ".join(str(float(x)) for x in values)
@@ -158,18 +183,21 @@ class Simulator:
                         touched.add(other)
                     continue
             if distance <= 0:
-                problem = ObstacleCollision if any(g.startswith("obstacle_") for g in pair) else ValueError
-                raise problem("collision %s at %.6f m" % (" / ".join(sorted(pair)), distance))
+                message = "collision %s at %.6f m" % (" / ".join(sorted(pair)), distance)
+                for name in pair:
+                    if name.startswith("obstacle_"):
+                        raise ObstacleCollision(message, int(name.split("_")[1]))
+                raise ValueError(message)
             clearance = min(clearance, distance)
         if require_grip and len(touched) != 3:
             raise ValueError("incomplete simulated three-pad contact")
         return float(clearance)
 
     def check_empty(self, path, object_pose):
-        """Replay identical sample points with an empty, open hand and stationary object."""
+        """Check the same intervals with an open hand and stationary object."""
         opened = np.full(3, offline_config()["max_width"] / 2 + _PAD)
         item = rigid(object_pose, "object")
-        return min(self._check(q, opened, item, False, False) for q in path)
+        return min(self._check(q, opened, item, False, False) for q in _collision_samples(path))
 
     def _path(self, q, stage, goal):
         if stage in ("open", "close", "release"):
@@ -234,11 +262,12 @@ class Simulator:
                 gap = self._check(current, sample, item, stage != "open", grip)
                 clearance = min(clearance, gap)
         else:
-            for i, sample in enumerate(path):
+            samples = _collision_samples(path)
+            for i, sample in enumerate(samples):
                 if carrying:
                     item = self.fk(sample) @ relative
                 rest = (not carrying or (stage == "lift" and i == 0)
-                        or (stage == "descend" and i == len(path) - 1))
+                        or (stage == "descend" and i == len(samples) - 1))
                 gap = self._check(sample, closed if carrying else opened, item,
                                   carrying, carrying, allow_rest=rest)
                 clearance = min(clearance, gap)

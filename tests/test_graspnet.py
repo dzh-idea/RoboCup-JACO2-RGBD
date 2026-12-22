@@ -61,12 +61,34 @@ class GraspTests(unittest.TestCase):
         data[2,0] = .07
         data[3,15] *= -1
         data[4,13] = .28
-        keep, stats = select_roi(data, obj.mask, geo.synthetic_scene()["K"], .20)
-        self.assertEqual(stats, dict(decoded=5, roi=3, score=2))
+        frame = geo.synthetic_scene()
+        depth = frame["depth"] * frame["scale"]
+        keep, stats = select_roi(data, obj.mask, frame["K"], .20, depth)
+        self.assertEqual(stats, dict(decoded=5, roi=3, scored=2, rejected_depth=0, score=2))
         np.testing.assert_allclose(keep[:,0], [.9,.73])
         data[1,15] = np.nan
         with self.assertRaises(ValueError):
-            select_roi(data, obj.mask, geo.synthetic_scene()["K"], .20)
+            select_roi(data, obj.mask, frame["K"], .20, depth)
+
+    def test_surface_support_is_required_at_the_projected_pixel(self):
+        _, _, obj, row = fixture(0)
+        data = np.tile(row, (3, 1))
+        data[:, 15] += [.012, -.012, 0.]
+        frame = geo.synthetic_scene()
+        k = frame["K"]
+        depth = frame["depth"] * frame["scale"]
+        evidence = {}
+        kept, stats = select_roi(data, obj.mask, k, .20, depth, evidence)
+        np.testing.assert_array_equal(kept, [row])
+        np.testing.assert_array_equal(evidence["score_indices"], [2])
+        self.assertEqual(stats["rejected_depth"], 2)
+        for bad in (0., np.nan, np.inf, -.52):
+            depth[int(k[1, 2]), int(k[0, 2])] = bad
+            with self.subTest(bad=bad):
+                self.assertEqual(len(select_roi(data, obj.mask, k, .2, depth)[0]), 0)
+        for bad in (depth[:-1], frame["depth"]):
+            with self.assertRaisesRegex(ValueError, "aligned optical depth"):
+                select_roi(data, obj.mask, k, .2, bad)
 
     def test_project_world_lock_after_wrist_motion(self):
         _, cam, obj, _ = fixture(0)

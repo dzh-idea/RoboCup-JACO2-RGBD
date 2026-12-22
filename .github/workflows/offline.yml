@@ -42,6 +42,7 @@ jobs:
           python tests/handeye_fixture.py --out runs/calibration.npz
           python scripts/calibrate_handeye.py --samples runs/calibration.npz --out runs/fit.json
           python scripts/arm_task.py --mode simulate --detector apriltag --angle 45 --obstacle .385 .11 .085 .2 .026 .17 --out runs/wall.json
+          python docs/render_clearance.py
       - name: Build and test the C++ occupancy planner
         run: |
           cmake -S . -B build -DOCTOMAP_ONLY=ON

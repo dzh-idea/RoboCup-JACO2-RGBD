@@ -90,13 +90,13 @@ def box(name, frame, t, size):
 
 def attachment(relative, size):
     m = AttachedCollisionObject()
-    m.link_name, m.touch_links = TIP, PADS
-    # At lift-off the support and target share their boundary. Use a 0.5 mm
-    # inset only on the bottom of the *attached* proxy. The measured object
-    # centre, placement calculation and full world box remain unchanged.
-    offset = relative.copy()
-    offset[:3, 3] += offset[:3, 2] * .00025
-    m.object = box(TARGET, TIP, offset, np.asarray(size)-[0.,0.,.0005])
+    m.link_name, m.touch_links = TIP, list(PADS)
+    # Keep all six faces at the measured extents. The planner handles the
+    # initial table contact separately, before the first lift increment.
+    size = np.asarray(size, dtype=float)
+    if size.shape != (3,) or not np.isfinite(size).all() or np.min(size) <= 0:
+        raise ValueError("invalid payload dimensions")
+    m.object = box(TARGET, TIP, relative, size)
     return m
 
 

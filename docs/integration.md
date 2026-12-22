@@ -1,22 +1,24 @@
-# 接口与控制流程
+# From a wrist image to a pick-and-place decision
 
-[项目入口](../README.zh-CN.md) · [坐标约定](geometry.md) · [各依赖的当前用途](../DEPENDENCIES.md)
+[Project overview](../README.md) · [Frames and units](geometry.md) · [Dependencies](../DEPENDENCIES.md)
 
-## 输入与边界
+The controller works with a fixed-base JACO2. A grasp includes an approach, a loaded exit and a feasible release. The planner can reject a high-scoring contact if the arm cannot carry the object out of the scene.
 
-项目只处理固定基座的抓放。Kinova 上游的 `pick_place.cpp` 具有示例位姿和关节值，运行示例可能请求执行动作。本包不编译该示例。仿真中的初始关节值、支撑面、目标和光学参数用于构造可复现的输入。抓取方向与腕部目标由观测计算。
+## One observation per decision
 
-旧接口中，YOLOv8 检测发布 `/yolov8/BoundingBoxes`，早期 GraspNet 封装订阅 `/yolov5/BoundingBoxes`，单个 Pose 输出也缺少足以核对图像时间和坐标系的信息。当前程序在同一观测内传递彩色图、深度、掩膜、内参、时间戳与坐标变换。它不依赖这两个异步检测话题。
+Earlier integrations used separate `/yolov8/BoundingBoxes` and `/yolov5/BoundingBoxes` topics. A single pose on an asynchronous stream left the image time and reference frame ambiguous. The current [capture interface](capture.md) keeps color, registered depth, calibration, timestamps and frame transforms together. Masks and proposals refer back to this observation.
 
-## 从观测到执行
-
-| 阶段 | 入口和数据 |
+| Stage | What the controller checks |
 | --- | --- |
-| 模式选择 | [cli.py](../src/robocup_grasp/cli.py) 区分离线预演、文件回放、仿真、ROS 仅规划与硬件模式。只有硬件模式能创建运动客户端。 |
-| 观测 | [ros_scene.py](../src/robocup_grasp/ros_scene.py) 读取同步帧。可按[标签](apriltag.md)或[检测框](detection.md)确定区域。 |
-| 几何 | [geometry.py](../src/robocup_grasp/geometry.py) 估计前景与桌面，检查顶面法向，用高度分位数附近的点估计顶面高度。PCA 与投影宽度区分长方体、正方形和近圆轮廓。 |
-| 抓取 | 几何候选沿两条主轴及其反向搜索。圆柱从当前工具方向采样八个等价方位。也可选择 [GraspNet](graspnet.md) 产生候选。 |
-| 规划 | [任务状态机](../src/robocup_grasp/task.py)先考察完整路线，再按接触评分、净空与关节总行程排序。预抓取后重投影目标中心，复核三维位置、尺寸、主轴与有向接触姿态。 |
-| 执行或模拟 | [ROS 后端](../src/robocup_grasp/ros_backend.py)检查场景、轨迹和反馈。[仿真后端](simulation.md)使用路径采样和接触查询。两者共享任务顺序。 |
+| [Select a mode](../src/robocup_grasp/cli.py) | File replay, offline preview, simulation and ROS planning use distinct entry points. Only the explicitly enabled hardware path constructs motion clients. |
+| [Locate the target](../src/robocup_grasp/ros_scene.py) | [AprilTag pose](apriltag.md) or [detector agreement](detection.md) identifies the image region. The live system resolves the camera transform at exposure time. |
+| [Fit a volume](../src/robocup_grasp/geometry.py) | Registered returns constrain the support, foreground and top surface. Principal axes and projected widths distinguish elongated, square and near-circular footprints. |
+| [Choose contacts](graspnet.md) | The geometric generator checks both signs of the footprint axes. Cylinders allow eight yaw samples relative to the tool. The learned generator uses the measured depth and 6-DoF network proposals. |
+| [Plan and recheck](../src/robocup_grasp/task.py) | Each feasible candidate receives a contact score, a clearance bonus and a penalty for joint travel. A second view checks the center, dimensions, signed finger arrangement and remaining route before closure. |
+| [Carry and release](driver.md) | Confirmed grip establishes the object transform relative to the wrist. The controller checks its predicted position, height and orientation before release. A failed transfer stops the sequence and retains the reported grip state. |
 
-期望落点是物体底面中心。夹持确认后保留实际末端到物体的相对变换，放置前再按末端姿态回算物体中心、朝向和高度。松开确认后才解除附着。持物失败时停止继续发动作，并保留异常与停止检查结果。
+## Where to run each part
+
+- [MuJoCo](simulation.md) supplies a virtual arm, explicit obstacle boxes and synthetic depth. Only the initial scene and home configuration are fixed. Perception and inverse kinematics determine the contact and path.
+- [Recorded inference](inference.md) uses external pretrained models. The box experiment transfers the fitted object into its own virtual workspace.
+- [ROS Noetic](noetic.md) provides a planning-only instance with the Kinova model and [OctoMap updates](octomap.md). The package excludes the upstream Kinova `pick_place.cpp` example, which contains demonstration poses and can request motion.

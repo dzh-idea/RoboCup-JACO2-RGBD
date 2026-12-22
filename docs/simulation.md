@@ -1,18 +1,34 @@
-# MuJoCo 运动学仿真
+# MuJoCo kinematics and clearance
 
-[项目入口](../README.zh-CN.md) · [动画与曲线复现命令](../README.md#testing) · [独立 OctoMap 实验](octomap.md)
+[Replay the animation](../README.md#testing) · [Standalone map test](octomap.md) · [Recorded box](inference.md)
 
-[仿真器](../src/robocup_grasp/simulator.py)在内存中生成 Kinova J2S7S300 的七轴运动链。关节原点、轴向、限位及 SRDF Home 来自 [Kinova ROS](../DEPENDENCIES.md)。连杆用胶囊体表示，三个滑动指垫用于接触检查，未仿真厂商手指完整机构或相机支架。
+The [simulator](../src/robocup_grasp/simulator.py) builds a J2S7S300 arm in memory from the [Kinova joint geometry](../DEPENDENCIES.md) and SRDF home configuration. Capsules approximate the links. Three sliding pads represent the finger contacts. The model omits the vendor finger mechanism, camera bracket, friction and slip.
 
-## 离散采样
+## What happens between waypoints?
 
-- 关节 2、4、6 的范围分别为 47° 至 313°、30° 至 330°、65° 至 295°，其余四轴连续旋转。MuJoCo 提供正运动学与雅可比矩阵，逆解采用阻尼微分法。
-- 前往预抓取位姿及回位时，单轴插值间距不超过 0.015 rad。接近、抬升、转移、下降和撤离使用笛卡尔插值，每步平移不超过 3 mm。关节跳变、越限、逆解失败或碰撞会否决整段。
-- 闭合和释放各检查 45 个开度。模拟夹持要求三个指垫与目标表面间距均在 ±0.5 mm 内。报告中的净空上限为 40 mm。离散检查仍可能漏掉采样间接触。
-- 持物时每步以 `T_world_ee @ T_ee_object` 更新物体。释放间隙为 2 mm，落稳通过几何约束表示。没有动力学积分，也不预测摩擦或真实抓取成功率。
+![Signed distance between a fingertip and a simulated obstacle across a short joint move](clearance.svg)
 
-## 为什么要检查载荷
+In this [regression](../tests/test_simulator.py), joint 1 rotates just 0.014 rad toward home. Both original waypoints clear a 1 mm cube. The fingertip intersects it halfway through the move. Each point on the curve uses the smallest signed distance reported for that pair in MuJoCo. The planner rejects the whole move.
 
-[同路径回归](../tests/test_simulator.py)对照空手与携物。即使张开的手和机械臂都能通过，物体也可能碰到隔板。合成场景的 `--obstacle` 接受轴对齐盒的中心与完整尺寸，单位米。只有带载转移与虚拟障碍相交时，[离线后端](../src/robocup_grasp/offline.py)才尝试一次高位绕行。额外抬升以 150 mm 为上限，目标是使物体底面高于障碍顶面 15 mm。每一段仍需通过原有逆解、限位和碰撞检查。障碍过高、接近失败或回程受阻都会淘汰候选。
+Run `python docs/render_clearance.py` from the project root to sample the interval at 101 positions and write `runs/clearance.svg`. The plot uses a denser sweep than the planner. The planner checks the midpoint of every joint interval and limits the sample spacing to 0.008 rad per joint. Discrete checks can still miss smaller contacts.
 
-`docs/transfer.gif` 采用真实仿真关节样本的子集。右侧曲线按附着变换和物体尺寸回算底面高度，动画播放速度不代表真实机械臂速度。
+## Planning assumptions
+
+- Joints 2, 4 and 6 span 47°–313°, 30°–330° and 65°–295° respectively. The other joints turn continuously. MuJoCo supplies forward kinematics and Jacobians for damped differential IK.
+- Pregrasp and return paths use joint waypoints spaced at most 0.015 rad apart. Approach, lift, transfer, descent and retreat use Cartesian waypoints at most 3 mm apart. Joint jumps, limit violations, failed IK or contact invalidate a segment.
+- Closure and release each check 45 finger openings. The three pads must each reach the surface within 0.5 mm. Reported clearance saturates at 40 mm.
+- The carried pose is `T_world_ee @ T_ee_object`. The release gap is 2 mm. Settling is a geometric assumption. The simulator does not integrate dynamics.
+
+## Payload and obstacles
+
+The [loaded-path test](../tests/test_simulator.py) passes an empty hand through a narrow gap, then checks the same motion with the box attached. Each `--obstacle` takes an axis-aligned center and three full dimensions in metres.
+
+During transfer the [planner](../src/robocup_grasp/offline.py) raises the bottom of the payload 15 mm above an obstacle it actually contacts. Another higher obstruction can require a second adjustment. The limit is 150 mm of extra lift. Every segment is checked against every object, including the return path.
+
+| Test scene | Outcome |
+| --- | --- |
+| 170 mm wall across the route, 340 mm post off the route | 45 mm additional lift, unchanged when the obstacle list is reversed |
+| Barriers 166 mm and 185 mm high across the route | The first detour encounters the second barrier. A 60 mm rise clears both. |
+| 340 mm wall across the route | No candidate passes. The hand stays at home. |
+
+[Changing-view tests](../tests/test_changed_views.py) move the virtual camera and perturb depth. A missing target, stale TF or newly obstructed destination stops the task at pregrasp. One occluded frame can be followed by a fresh usable observation. The [animation](transfer.gif) uses a subset of the recorded joint waypoints and reconstructs the payload bottom from the attachment transform. Playback speed is illustrative.

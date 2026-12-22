@@ -21,7 +21,7 @@ void require(bool result, const char* message) {
   if (!result) throw std::runtime_error(message);
 }
 
-enum class Scene { Table, Block, Gate };
+enum class Scene { Table, Block, Moved, Gate };
 
 // Synthetic pinhole rays from the camera through the z=0 support.
 // A raised surface replaces, rather than supplements, the hidden table hit.
@@ -35,7 +35,9 @@ Path sample(Scene scene) {
                          std::abs(top.y()) < 0.055f;
       const bool gate = scene == Scene::Gate && std::abs(top.x()) < 0.06f &&
                         std::abs(top.y()) > 0.05f;
-      cloud.push_back(block || gate ? top : table);
+      const bool moved = scene == Scene::Moved && std::abs(top.x()) < 0.035f &&
+                         std::abs(top.y() + 0.115f) < 0.055f;
+      cloud.push_back(block || moved || gate ? top : table);
     }
   }
   cloud.emplace_back(0.1f, 0, std::numeric_limits<float>::quiet_NaN());
@@ -130,6 +132,21 @@ void run(const std::string& prefix) {
   }
   require(rejected && !clear(tree, original, empty_tool), "invalid scan replaced map");
   std::cout << "partial_view=preserved empty_scan=rejected\n";
+
+  // Move the obstacle onto the previous detour. A new hit must invalidate it
+  // immediately. The old obstacle clears only with repeated free-space rays.
+  const auto moved = sample(Scene::Moved);
+  integrateScan(tree, moved, sensor, 1.0, 100);
+  require(!clear(tree, via, empty_tool), "route through moved obstacle was retained");
+  require(!clear(tree, original, empty_tool), "one miss erased the old obstacle");
+  int scans = 1;
+  while (scans < 6 && !clear(tree, original, empty_tool)) {
+    integrateScan(tree, moved, sensor, 1.0, 100);
+    ++scans;
+  }
+  require(clear(tree, original, empty_tool) && !clear(tree, via, empty_tool),
+          "successive scans failed to relocate the obstacle");
+  std::cout << "moved_y_m=-0.115 old_detour=collision direct=clear scans=" << scans << '\n';
 
   octomap::OcTree gate(0.005);
   integrateScan(gate, sample(Scene::Gate), sensor, 1.0, 100);

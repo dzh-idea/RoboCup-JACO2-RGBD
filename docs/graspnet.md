@@ -1,18 +1,22 @@
-# 从六自由度候选到三指 TCP
+# Mapping 6-DoF proposals to a three-finger hand
 
-[项目入口](../README.zh-CN.md) · [真实模型及复现命令](inference.md) · [同帧检测](detection.md)
+[Model setup and experiment](inference.md) · [Detection policy](detection.md) · [Full route](integration.md)
 
-[适配器](../src/robocup_grasp/graspnet_adapter.py)独立加载 GraspNet 基线和预训练权重。CPU 路径用[本地推理算子](../src/robocup_grasp/pointops.py)执行最远点采样、球邻域、柱邻域、索引和插值。没有训练、梯度或 CUDA 等价性验证。上游代码与检查点只在本地按其协议使用。
+The [adapter](../src/robocup_grasp/graspnet_adapter.py) loads an external GraspNet baseline. The [CPU operators](../src/robocup_grasp/pointops.py) provide farthest-point sampling, ball and cylinder queries, indexing and interpolation for inference. Training, gradients and numerical equivalence to CUDA are outside these checks.
 
-## 相机坐标中的预测
+## Which seeds belong to the target?
 
-单帧探针按 `depth / factor_depth` 取得米制深度。Open3D 以 3 mm 体素降采样，再用 20 邻域、2 倍标准差剔除孤立点。随机种子 7 选取 20,000 点。每行 17 列，依次为得分、宽、高、深、逐行展开的旋转矩阵、相机系 XYZ 和物体 ID。检查正深度、投影后所属前景及得分。单帧示例按检测框与工作区筛选，真实任务用分割前景，建图仍保留周边障碍物。
+The recorded example converts depth to metres with `depth / factor_depth`. Open3D uses 3 mm voxels and a statistical filter with 20 neighbors and two standard deviations. A generator seeded with 7 selects 20,000 points.
 
-## 接触姿态与选择
+A [17-value prediction](https://graspnetapi.readthedocs.io/en/latest/grasp_format.html) contains score, width, height, insertion depth, a row-major rotation, camera-frame XYZ and object ID. The ROI test uses the foreground mask for a live observation and the detector region intersected with the workspace for the example. Nearby objects remain in the planning cloud.
 
-1. 将网络种子按图像时间的相机变换转到规划系。沿网络 X 轴前进预测深度。以网络 `[Y, Z, X]` 作为三指 TCP 的初始轴。接近轴偏离负支撑法线超过 25° 则拒绝。
-2. 长方体闭合方向与所选面法线夹角不能超过 15°，圆柱采用预测方向的水平投影。沿闭合轴的居中修正量以两个体素和物宽六分之一中的较小值为限。其余位置分量保留。
-3. 用拟合宽度、成对指间距、指尖底部余量和三个局部支撑带判断能否接触。交换单指与双指所在侧再检查一次。去重后最多保留八个姿态。一个网络候选可能生成两个方向，统计项不能直接相减。
-4. 根据 `T_world_tcp @ inv(T_ee_tcp)` 得到末端目标。七轴逆解、接近、转移、放置和返回必须整体通过。失败时记录原因，不自动切换生成器。
+After the score filter, the seed must project onto a finite positive depth return. The allowed optical Z discrepancy is 6 mm, twice the default voxel size. The check uses the seed **before insertion**. The NPZ records the scored indices, their observed depths and the final ranked indices. A missing return cannot be replaced by a nearby object. For a moving wrist, optical Z is the projection of the world displacement onto the camera’s forward axis.
 
-[纸盒实验](../src/robocup_grasp/box_transfer.py)从单帧拟合桌面和长方体，在独立虚拟坐标系检查几何。`proposal_index` 指向 NPZ 的 `top_face_rows`。第二次虚拟观察依然使用实测顶面点检查支撑。若需实物坐标，必须另有匹配图像时刻的外参与关节状态。
+## From seed to contact
+
+1. Transform the seed using the camera pose at exposure. Move by the predicted insertion depth along network X. Use network axes `[Y, Z, X]` for the initial tool center point (TCP) frame. Reject approaches more than 25° from the inward top normal.
+2. For a box, constrain the closing axis to within 15° of the nearest face normal. For a cylinder, project it onto the horizontal plane. Centering along that axis is limited to the smaller of two voxels or one sixth of the measured width.
+3. Check measured width, pad spacing, fingertip clearance and observed material in three contact bands. Test both assignments of the single and paired fingers. One prediction can support two signed poses. Suppress near-duplicates and stop at the configured limit of eight.
+4. Compute `T_world_ee = T_world_tcp @ inv(T_ee_tcp)`. The seven-axis solution must pass the approach, loaded exit, placement and return checks. An empty candidate set stops the task without a geometric fallback.
+
+The [box experiment](../src/robocup_grasp/box_transfer.py) fits a support plane and box in a simulation frame. Its `proposal_index` addresses `top_face_rows` in the NPZ. The second virtual view still checks the original measured material. A physical setup requires synchronized extrinsics and joint feedback.

@@ -13,7 +13,7 @@ from sensor_msgs.point_cloud2 import create_cloud_xyz32
 from std_msgs.msg import Header
 
 from robocup_grasp.ros_backend import RosBackend
-from robocup_grasp.ros_scene import TARGET, TIP, attachment, box, diff, digest, verify_box
+from robocup_grasp.ros_scene import TARGET, TIP, attachment, box, diff, digest, matrix, verify_box
 from robocup_grasp.srv import PlanStageRequest, PlanStageResponse, UpdateMapRequest, UpdateMapResponse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -33,15 +33,15 @@ def roundtrip(msg):
     return read
 
 
-def check_rejected_paths():
+def check_rejected_paths(angle):
     """A motion-plan success code cannot override an invalid interior sample."""
     names = probe.JOINTS
-    controls = [probe.JointConstraint(joint_name=j, position=.04) for j in names]
+    controls = [probe.JointConstraint(joint_name=j, position=angle) for j in names]
     req = probe.MotionPlanRequest(goal_constraints=[probe.Constraints(joint_constraints=controls)])
     req.start_state.joint_state = probe.JointState(name=names, position=[0.]*7)
     path = SimpleNamespace(joint_names=names, points=[
-        SimpleNamespace(positions=[angle]*7, time_from_start=rospy.Duration(i))
-        for i, angle in enumerate([0., .04])])
+        SimpleNamespace(positions=[position]*7, time_from_start=rospy.Duration(i))
+        for i, position in enumerate([0., angle])])
 
     def planner(_):
         response = SimpleNamespace(error_code=SimpleNamespace(val=probe.Code.SUCCESS),
@@ -50,7 +50,7 @@ def check_rejected_paths():
 
     def validate(robot_state):
         joint = robot_state.joint_state.position[0]
-        return SimpleNamespace(valid=abs(joint-.02) > 1e-6, contacts=[])
+        return SimpleNamespace(valid=abs(joint-angle/2) > 1e-6, contacts=[])
 
     with TemporaryDirectory() as tmp:
         report = {}
@@ -59,11 +59,12 @@ def check_rejected_paths():
         assert all(r["collision"]["index"] == 1 for r in report["replan_checks"])
         assert not (Path(tmp) / "detour.json").exists()
         assert len(list(Path(tmp).glob("rejected_*.json"))) == 3
-    print("Interior collisions rejected on three nominally successful test trajectories")
+    print("Interior collisions rejected on three planner successes, segment", angle, "rad")
 
 
 def run():
-    check_rejected_paths()
+    for angle in (.04, .008):
+        check_rejected_paths(angle)
     print("Loaded", RosBackend.__name__, "without constructing an action client")
     stamp = rospy.Time.from_sec(123.)
     cloud = create_cloud_xyz32(Header(frame_id="world", stamp=stamp), [(0., 0., .1)])
@@ -82,7 +83,14 @@ def run():
     verify_box(sent.target, item)
     verify_box(sent.payload.object, load.object)
     assert sent.payload.link_name == TIP
-    assert abs(sent.payload.object.primitives[0].dimensions[2] - .0595) < 1e-9
+    np.testing.assert_allclose(sent.payload.object.primitives[0].dimensions, size, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(matrix(sent.payload.object.primitive_poses[0]), rel, atol=1e-10)
+    for malformed in ([.1, .05, np.nan], [.1, 0., .1], [.1, .05]):
+        try:
+            attachment(rel, malformed)
+        except ValueError:
+            continue
+        raise AssertionError("malformed payload accepted")
     change = diff()
     change.robot_state.attached_collision_objects = [load]
     assert roundtrip(change).robot_state.is_diff

@@ -64,8 +64,12 @@ def clean_cloud(camera_points, voxel):
     return valid.copy(), dict(input=len(pts), voxels=len(small.points), inliers=len(valid))
 
 
-def select_roi(rows, mask, k, threshold, evidence=None):
-    """Network origin is a seed on a visible surface, not the contact centre."""
+def select_roi(rows, mask, k, threshold, depth_m, evidence=None):
+    """Match a seed to the visible surface before applying grasp insertion depth.
+
+    Require a valid return at that pixel. A 6 mm bound allows two nominal
+    3 mm sampling voxels while keeping foreground and background apart.
+    """
     rows, mask, k = np.asarray(rows), np.asarray(mask), np.asarray(k, dtype=float)
     if (not 0 <= threshold <= 1 or rows.ndim != 2 or rows.shape[1] != 17
             or rows.dtype.kind not in "iuf"):
@@ -76,6 +80,9 @@ def select_roi(rows, mask, k, threshold, evidence=None):
         raise ValueError("invalid GraspNet mask or camera matrix")
     if not np.isfinite(rows).all():
         raise ValueError("nonfinite GraspNet predictions")
+    depth = np.asarray(depth_m)
+    if depth.shape != mask.shape or depth.dtype.kind != "f":
+        raise ValueError("expected aligned optical depth in floating-point metres")
     h, w = mask.shape
     pts = rows[:,13:16]
     uvz = pts @ k.T
@@ -84,13 +91,18 @@ def select_roi(rows, mask, k, threshold, evidence=None):
     inside = (pts[:,2] > 1e-6) & (x >= 0) & (x < w) & (y >= 0) & (y < h)
     ok = np.flatnonzero(inside)
     inside[ok] = mask[y[ok].astype(int), x[ok].astype(int)]
-    keep = inside & (rows[:,0] >= threshold)
+    scored = np.flatnonzero(inside & (rows[:,0] >= threshold))
+    observed = depth[y[scored].astype(int), x[scored].astype(int)]
+    confirmed = (np.isfinite(observed) & (observed > 0)
+                 & (np.abs(observed - pts[scored, 2]) <= .006))
+    keep = scored[confirmed]
     selected = rows[keep]
     order = np.argsort(-selected[:,0], kind="stable")
     if evidence is not None:
-        evidence.update(roi_indices=np.flatnonzero(inside),
-                        score_indices=np.flatnonzero(keep)[order])
-    return selected[order], dict(decoded=len(rows), roi=int(inside.sum()), score=len(selected))
+        evidence.update(roi_indices=np.flatnonzero(inside), scored_indices=scored,
+                        observed_depth_m=observed, score_indices=keep[order])
+    return selected[order], dict(decoded=len(rows), roi=int(inside.sum()), scored=len(scored),
+                                 rejected_depth=len(scored)-len(selected), score=len(selected))
 
 
 def adapt(rows, obj, world_camera, cfg, stats):
@@ -217,7 +229,12 @@ class GraspNetwork:
         cloud = (xyz[context]-camera[:3,3]) @ camera[:3,:3]
         rows, stats = self.predict(cloud)
         report["graspnet"] = stats
-        selected, counts = select_roi(rows, obj.mask, k, self.cfg["graspnet"]["score"])
+        # Optical Z is the projection on the current camera's forward axis.
+        # World Z and camera range are both wrong for a tilted wrist.
+        depth_m = (xyz-camera[:3, 3]) @ camera[:3, 2]
+        selected, counts = select_roi(rows, obj.mask, k, self.cfg["graspnet"]["score"], depth_m)
         stats.update(counts)
+        if not len(selected):
+            raise ValueError("no scored GraspNet seed agrees with observed target depth")
         return adapt(selected, obj, camera, self.cfg, stats)
 

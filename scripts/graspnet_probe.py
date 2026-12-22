@@ -51,14 +51,14 @@ def run(args):
                              dino_model=str(args.models/"grounding-dino-tiny"))
     report = Detector(args.detector, cfg["vision"]).detect(rgb, 0., args.target, args.selector)
     if not report["selected"]:
-        return dict(detection=report, status="rejected")
+        return dict(detection=report, status="rejected", error=report["reason"])
     engine = GraspNetwork(cfg)
     evidence = {} if args.rows else None
     rows, stats = engine.predict(xyz[mask], evidence)
     x0, y0, x1, y1 = report["selected"]["box"]
     vv, uu = np.ogrid[:z.shape[0], :z.shape[1]]
     roi = mask & (uu >= x0) & (uu < x1) & (vv >= y0) & (vv < y1)
-    filtered, counts = select_roi(rows, roi, k, g["score"], evidence)
+    filtered, counts = select_roi(rows, roi, k, g["score"], z, evidence)
     stats.update(counts)
     result = dict(status="candidates" if len(filtered) else "rejected",
                   frame="example camera optical, metres; no measured arm transform",
@@ -67,6 +67,8 @@ def run(args):
                   intrinsics=k.tolist(), metres_per_unit=1. / factor,
                   detection=report, score_threshold=g["score"], count=stats,
                   top=filtered[0].tolist() if len(filtered) else None)
+    if not len(filtered):
+        result["error"] = "no scored GraspNet seed agrees with observed target depth"
     if evidence is not None:
         evidence.update(decoded=rows, roi_score=filtered, detector_mask=roi, K=k)
     if args.simulate_box is not None and len(filtered):

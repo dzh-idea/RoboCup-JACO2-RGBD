@@ -52,7 +52,7 @@ The [box transfer](../src/robocup_grasp/box_transfer.py) fits a dominant support
 | --- | --- |
 | Grounding DINO Tiny | One selected region, confidence 0.856 |
 | Open3D | 513,688 valid returns, 74,787 occupied 3 mm voxels, 74,775 statistical inliers |
-| GraspNet | 20,000 sampled points, 344 decoded proposals, 127 seeds in the region, 74 scoring at least 0.20 |
+| GraspNet | 20,000 sampled points, 344 decoded proposals, 127 seeds in the region, 74 meeting both the 0.20 score threshold and 6 mm depth check |
 | Box fit | 254,210 table inliers and 41,215 top pixels. Estimated dimensions were 211 × 62 × 159 mm |
 | Three-finger adaptation | 25 scored seeds on the top face. The search reached its eight-candidate limit |
 | MuJoCo | Two virtual observations, ten completed stages and a released payload |
@@ -72,12 +72,30 @@ with np.load("runs/box.npz", allow_pickle=False) as data:
     points = data["clean_camera_m"][data["network_indices"]].astype("float32")
     assert points.shape == (20000, 3)
     np.testing.assert_array_equal(data["decoded"][data["score_indices"]], data["roi_score"])
-    chosen = trial["candidates"][trial["selected"]]
+    chosen = next(event for event in trial["events"] if event["stage"] == "relocked")
     print(data["top_face_rows"][chosen["proposal_index"]])
     print(data["virtual_T_camera"], data["joint_transfer"].shape)
 ```
 
 Use the box option only for upright boxes with a visible flat top. In this example the same option rejected the banana because it had no coherent rectangular top. Joint detector mode also rejected the cracker box when the class labels conflicted. The software does not silently switch detectors after a refusal.
+
+## How much does the network change the grasp?
+
+Keep the fitted object, measured top points and destination fixed. The [replay test](../tests/check_recorded_choice.py) takes the two files above and reruns the simulation without loading neural weights.
+
+```sh
+python tests/check_recorded_choice.py --report runs/box.json --rows runs/box.npz
+```
+
+| Proposals supplied to the task | Result on the recorded box |
+| --- | --- |
+| Unchanged | All ten joint paths matched the saved samples within 0.000001 rad. The final contact came from decoded index 70, index 5 on the top face. Both indices start at zero. |
+| Selected proposal removed | A different candidate completed the transfer. The wrist contact frame shifted 108.7 mm and turned 5.86°. |
+| All proposals removed | Preview failed. No simulated motion started. |
+
+The contact shift measures the change in the selected grasp, independent of object localization accuracy. Exact indices and path lengths can change with the model, numerical libraries and input order. For an independent comparison with the vendor kinematics, take the NPZ to the [planning-only Noetic test](noetic.md#compare-the-recorded-box-path-with-the-kinova-urdf).
+
+The [contact adapter](graspnet.md) compares each projected seed with optical Z at the same pixel before adding insertion depth. In a [controlled test](../tests/test_box_transfer.py), moving a seed 12 mm along either direction of its viewing ray preserves the image region and confidence. Both displaced seeds now stop before route generation.
 
 ## Other experiments
 
@@ -104,4 +122,4 @@ In simulation, the command reads only the `graspnet` section of the example YAML
 
 The planner previews all stages and checks the selected contact again after the pregrasp. The JSON report records both observations, candidate rejection reasons and each stage. The SVG shows closing directions. The NPZ contains the seven joint angles at each path sample. Use a new output name for each run.
 
-To exercise the loaded detour, append `--obstacle .385 .11 .085 .2 .026 .17` and use a fresh report name. The first three numbers are the center of a simulated axis-aligned wall. The last three are its full dimensions, all in meters. In this test a direct transfer intersected the wall. The verified higher route used 108 transfer samples. The separate [MoveIt probe](noetic.md) tests a ROS occupancy map.
+To exercise the loaded detour, append `--obstacle .385 .11 .085 .2 .026 .17` and use a fresh report name. The first three numbers are the center of a simulated axis-aligned wall. The last three are its full dimensions, all in meters. In this test a direct transfer intersected the wall. The verified higher route used 108 transfer waypoints plus intermediate collision checks. The separate [MoveIt probe](noetic.md) tests a ROS occupancy map.

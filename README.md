@@ -1,14 +1,14 @@
 # Autonomous grasping with a 7-DoF Kinova JACO2
 
-[中文说明](README.zh-CN.md) · [Run the demo](#quick-start) · [Recorded RGB-D inference](docs/inference.md) · [ROS Noetic](docs/noetic.md)
+[Run the demo](#quick-start) · [System overview](docs/integration.md) · [Recorded RGB-D inference](docs/inference.md) · [ROS Noetic](docs/noetic.md)
 
 **RoboCup@Home · National First Prize, 2025 RoboCup China Open · Manipulator Control Lead**
 
-A wrist-mounted RealSense D435 gives the JACO2 a view of the target, but that view changes as the arm approaches. This project uses ROS Noetic, eye-in-hand calibration and timestamped TF to keep the object in a common planning frame. It checks whether all three fingers can make contact and whether the arm can carry the object through the available space.
+Can a three-finger hand reach a box and still clear the wall while carrying it? I integrated the seven-axis JACO2, its gripper and a wrist-mounted RealSense D435 in ROS Noetic. Eye-in-hand calibration and timestamped TF keep the target in a common frame as the camera moves. The controller checks the entire route before closing the hand.
 
 ![Simulated JACO2 picks up a box and raises it over a wall. The chart follows the bottom of the payload during transfer.](docs/transfer.gif)
 
-The box would strike a 170 mm wall on the direct path. In this simulated run, the planner raised the payload an extra 45 mm and checked 108 joint configurations during transfer. The chart tracks the **bottom** of the box. The wrist-to-pad lines are visual guides. [Replay this run](#testing).
+**Simulation results.** The direct path would hit a 170 mm wall. The planner raised the payload an extra 45 mm and checked 215 distinct positions along 108 transfer waypoints. The chart follows the **bottom** of the box. The wrist-to-pad lines are visual guides. [How the simulation checks clearance](docs/simulation.md).
 
 ## Quick start
 
@@ -27,7 +27,7 @@ In Windows PowerShell, replace the activation line with `.\.venv\Scripts\Activat
 
 Look for `"status": "simulated"`, `"payload": "released"` and two observations. The second comes after the pregrasp. The `transfer` event records why the direct path was rejected and how far the hand rose. An SVG shows the closing axes and an NPZ stores the seven joint angles at each sample. Use a fresh output name or omit `--out` to repeat the run.
 
-## Competition system and my role
+## Historical hardware experiments
 
 **September 2024 – May 2025**
 
@@ -70,7 +70,9 @@ This diagram shows the ROS integration. The offline demo uses the same task stag
 
 The main design decision is to evaluate the **whole route** before closing the hand. An otherwise feasible approach can leave the loaded hand unable to clear an obstacle. The task checks the exit and placement, observes the object again at the pregrasp and rejects a change in pose, support or contact geometry.
 
-## What the software tests establish
+## Current software validation
+
+**Offline replay.** Does a network prediction change the wrist motion? I held the fitted box and destination fixed and removed the selected GraspNet proposal. The alternative contact moved **108.7 mm** and rotated **5.86°**. Removing every proposal stopped the task before any motion. The [replay test](docs/inference.md#how-much-does-the-network-change-the-grasp) also checks that unchanged inputs reproduce all ten simulated joint paths.
 
 | Input and test | Observed result | Endpoint |
 | --- | --- | --- |
@@ -78,8 +80,9 @@ The main design decision is to evaluate the **whole route** before closing the h
 | Recorded cracker box, Grounding DINO, Open3D and pretrained GraspNet | 344 poses, 127 in the region, 74 above cutoff and 25 on the fitted top. The three-pad search reached its cap of eight. | [One command](docs/inference.md) transferred the fitted box to an empty virtual table and completed all ten MuJoCo stages. The original clutter and arm pose are outside this test. |
 | Generated 45° tagged box with Open3D and pretrained GraspNet on CPU | 21 decoded poses, 18 in the object mask, 15 passing the score cutoff and four three-pad candidates | Completed pick and place both with and without the simulated wall. |
 | Rendered AprilTags at 25 synthetic wrist poses | 0.464 mm translation RMSE and 0.103° maximum angular residual | [Calibration software test](docs/geometry.md) against a known virtual reference. |
-| Virtual JACO2, MoveIt and a cloud from synthetic depth | 676 occupied leaves. The original path hit the map at index 207 of 446 samples. All 529 samples on the detour passed. | One planning experiment with execution disabled. OMPL paths can vary. |
-| Standalone OctoMap swept-box test | A 40 mm tool passed a 100 mm opening. The 130 mm payload was blocked. | Collision regression independent of MoveIt and arm kinematics. |
+| Recorded box trajectory and Kinova URDF | MoveIt reproduced the end-effector frame and accepted all 589 MuJoCo waypoints in an empty scene. | [Cross-check of the two arm models](docs/noetic.md#compare-the-recorded-box-path-with-the-kinova-urdf), with the virtual fingers at their startup positions. |
+| Virtual JACO2, MoveIt and a cloud from synthetic depth | 702 occupied leaves. The original path hit the map at index 411 of 891 samples. The first detour passed all 1,245 checks. | One planning experiment with execution disabled. OMPL paths vary. |
+| Standalone OctoMap swept-box test | Moving a block 115 mm invalidated the detour on the first scan. The original corridor reopened on scan three. | [Map update and loaded clearance](docs/octomap.md) independent of arm kinematics. |
 
 ## Run a different part of the system
 
@@ -91,13 +94,15 @@ The main design decision is to evaluate the **whole route** before closing the h
 | Build the ROS package and test obstacle avoidance | [Runtime dependencies](DEPENDENCIES.md) and [virtual MoveIt experiment](docs/noetic.md). Requires a dedicated planning scene. |
 | Inspect the task implementation | [Task state machine](src/robocup_grasp/task.py), [ROS backend](src/robocup_grasp/ros_backend.py), [MuJoCo model](src/robocup_grasp/simulator.py) and [service definitions](srv/). |
 
-The [device template](config/arm.example.yaml) deliberately leaves calibration and gripper measurements unset. Hardware execution is disabled by default. A physical installation needs measured camera and tool transforms, support bounds, verified joint and finger feedback, a compatible guarded driver and an independent commissioning procedure.
+### Hardware validation pending
+
+The [device template](config/arm.example.yaml) leaves calibration and gripper measurements unset. Hardware execution is disabled by default. A physical installation needs measured camera and tool transforms, support bounds, verified joint and finger feedback, a compatible [guarded driver](docs/driver.md) and an independent commissioning procedure.
 
 ## Testing
 
 The [offline runner](tests/run_offline.py) launches the demo in a temporary directory and checks the saved report, stage order and joint continuity. The lightweight environment skips optional PyTorch tests. With the full [CPU inference dependencies](docs/inference.md), add `--require-all` to reject skips. The [CI workflow](.github/workflows/offline.yml) also checks the calibration fixture and standalone C++ planner. Neural weights and ROS are separate tests.
 
-All 87 offline tests passed on CPython 3.8 and 3.12 with the full test dependencies. They include rejection of stale transforms, invalid model inputs, missing finger feedback, empty trajectories and transfers that collide only when carrying an object.
+All 96 offline tests passed on CPython 3.8 and 3.12 with the full test dependencies. The suite covers [noisy and occluded views](tests/test_changed_views.py), [grip and release failures](tests/test_task.py), invalid model inputs, stale transforms and [collisions between waypoints](docs/simulation.md).
 
 ```sh
 python tests/run_offline.py

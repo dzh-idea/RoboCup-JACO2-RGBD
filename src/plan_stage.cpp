@@ -1,5 +1,6 @@
 // Plans on a private snapshot. No action client, motion topic, or global ACM edit.
 #include <robocup_grasp/PlanStage.h>
+#include <geometric_shapes/shapes.h>
 #include <moveit/kinematic_constraints/utils.h>
 #include <moveit/planning_pipeline/planning_pipeline.h>
 #include <moveit/planning_interface/planning_interface.h>
@@ -21,6 +22,7 @@ using Scene = planning_scene::PlanningScene;
 using Trajectory = robot_trajectory::RobotTrajectory;
 using Call = robocup_grasp::PlanStage;
 const std::string tip = "j2s7s300_end_effector", object = "robocup_target";
+const std::string support = "robocup_support";
 const std::vector<std::string> pads = {"j2s7s300_link_finger_tip_1",
                                        "j2s7s300_link_finger_tip_2",
                                        "j2s7s300_link_finger_tip_3"};
@@ -68,7 +70,7 @@ class Planner {
     auto scene = std::make_shared<Scene>(model_);
     require(scene->setPlanningSceneMsg(msg), "invalid MoveIt scene");
     auto& state = scene->getCurrentStateNonConst();
-    require(scene->getWorld()->hasObject("robocup_support"), "support absent");
+    require(scene->getWorld()->hasObject(support), "support absent");
     if (r.preview) {
       require(!state.hasAttachedBody(object), "unexpected attached object");
       scene->getWorldNonConst()->removeObject(object);
@@ -91,6 +93,41 @@ class Planner {
       for (const auto& pad : pads) acm.setEntry(object, pad, true);
     }
     return scene;
+  }
+
+  // FCL can report a touching face as a collision. At the single lift-off
+  // state, test the full oriented box against the support plane analytically.
+  // Ignore that pair in an ephemeral ACM only for this one contact. Every
+  // following sample and every other pair still use the full collision shape.
+  static void checkLiftStart(Scene& scene, State& s, double& clearance) {
+    s.update();
+    require(s.satisfiesBounds(), "joint limit");
+    const auto surface = scene.getWorld()->getObject(support);
+    const auto* body = s.getAttachedBody(object);
+    require(surface && surface->shapes_.size() == 1 && body && body->getShapes().size() == 1,
+            "expected one payload and one support shape");
+    const auto* slab = dynamic_cast<const shapes::Box*>(surface->shapes_.front().get());
+    const auto* box = dynamic_cast<const shapes::Box*>(body->getShapes().front().get());
+    require(slab && box, "lift requires box geometry");
+    const auto& table = surface->global_shape_poses_.at(0);
+    require(table.linear().col(2).isApprox(Eigen::Vector3d::UnitZ(), 1e-8),
+            "support must be horizontal");
+    const Eigen::Isometry3d local = table.inverse() * body->getGlobalCollisionBodyTransforms().at(0);
+    const Eigen::Vector3d size(box->size[0], box->size[1], box->size[2]);
+    require(size.allFinite() && size.minCoeff() > 0. && slab->size[2] > 0., "invalid box size");
+    const double extent = .5 * local.linear().row(2).cwiseAbs().dot(size);
+    const double gap = local.translation().z() - extent - .5 * slab->size[2];
+    require(std::isfinite(gap) && gap >= -1e-7, "payload penetrates support at lift-off");
+    if (gap > 1e-7) {
+      check(scene, s, clearance);
+      return;
+    }
+    auto acm = scene.getAllowedCollisionMatrix();
+    acm.setEntry(object, support, true);
+    collision_detection::CollisionResult result;
+    scene.checkCollision(collision_detection::CollisionRequest(), result, s, acm);
+    require(!result.collision, "collision at lift-off");
+    clearance = 0.;
   }
 
   static void check(Scene& scene, State& s, double& clearance) {
@@ -184,7 +221,8 @@ class Planner {
       fingers(start, r.fingers);
       scene->setCurrentState(start);
       res.clearance = 1.;
-      check(*scene, start, res.clearance);
+      if (name == "lift") checkLiftStart(*scene, start, res.clearance);
+      else check(*scene, start, res.clearance);
       if (hand) {
         State sample(start);
         for (int i=1; i<=60; ++i) {

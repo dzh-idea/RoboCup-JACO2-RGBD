@@ -1,18 +1,19 @@
-# 从深度帧到 MoveIt 占据地图
+# Updating the occupancy map from depth
 
-[项目入口](../README.zh-CN.md) · [Noetic 构建与无控制器实验](noetic.md) · [独立 OctoMap 构建](../README.md#testing)
+[Noetic workspace](noetic.md) · [C++ regression](../README.md#testing) · [Simulation](simulation.md)
 
-## 地图的输入和更新
+## How a new observation changes the scene
 
-1. [观测端](../src/robocup_grasp/ros_scene.py)将相机光心与反投影点云变换到同一规划坐标系。[场景预处理](../src/robocup_grasp/validation.py)移除目标前景，保留周边物体。桌面和目标分别表示为 `robocup_support` 与 `robocup_target`。抓取与放置足迹外扩 12 mm 内，仅略去落在标定桌面带内的桌面点。薄片可能落入该误差带。
-2. [建图服务](../src/scene_octomap.cpp)检查小端 FLOAT32 XYZ 字段、帧名、递增时戳和观测有效期。按图像时间匹配 100 ms 内的完整关节反馈，逐轴与当前场景比较。差值超过 0.015 rad 则拒绝。机器人碰撞几何参与本体过滤，相机、支架和线缆仍需在现场模型中核实。
-3. [占据更新](../src/occupancy.hpp)去除非有限、超量程和孤立点。一个体素内至少两个返回，或 26 邻域内另有命中，才作为有效端点。从光心投射射线，在原树副本上更新。新障碍立即覆盖既有空闲证据，后续空闲射线逐步消退旧占据。视野外的占据不会因缺少观测被清空。
-4. 提交前核对原树兼容性与冲突，调用 `/apply_planning_scene` 并回读地图，检查坐标、原点、分辨率和序列化数据。提交后回读异常时先核对实际场景。应保证单一地图写入者，避免与其他深度插件重复集成。
-5. [分段规划](../src/plan_stage.cpp)克隆场景，在私有副本中检查指端接触、附着物、全臂运动、时间参数和关节跳变。只有确认夹持后才提交附着，确认释放后再恢复世界物体。场景变化或超时会中止任务。适用范围为受控静态环境。
+1. The [camera adapter](../src/robocup_grasp/ros_scene.py) expresses the optical center and deprojected points in the planning frame. [Preprocessing](../src/robocup_grasp/validation.py) removes the target foreground and preserves nearby objects. It suppresses measured table points only within 12 mm of the expanded pick and placement footprints. Very thin features can fall inside the calibrated table band.
+2. The [mapper](../src/scene_octomap.cpp) requires little-endian FLOAT32 XYZ, a matching frame, increasing timestamps and a recent cloud. It matches all joints within 100 ms of capture. A change above 0.015 rad on any joint invalidates the update. Robot geometry filters self-returns. The installation must also account for brackets, camera and cables.
+3. [Ray integration](../src/occupancy.hpp) removes nonfinite, distant and isolated returns. A voxel needs two hits or a hit in one of its 26 neighbors. A new hit blocks a previously free voxel immediately. Repeated free-space observations reduce old occupancy. Missing observations leave unseen regions intact.
+4. The node updates a copy of the previous map and checks for conflicting writes before `/apply_planning_scene`. It reads back the frame, origin, resolution and serialized tree. A failed readback requires inspection of the actual scene. This setup assumes one occupancy writer.
+5. The [stage planner](../src/plan_stage.cpp) checks the whole arm, the fingers and the measured object in a private scene. The target changes from a world object to an attached body after grip confirmation and returns after confirmed release. An expired or unexpectedly changed scene stops the task.
 
-## 两个独立实验
+## Two experiments
 
-- C++ 几何回归使用 5 mm 体素、合成深度和扫掠包围盒。空桌有 13,520 个占据叶，加入障碍后为 13,828 个。原路径受阻，工具中心横移 80 mm 绕行。100 mm 通道允许 40 mm 空爪通过，阻挡 130 mm 载荷。
-- 虚拟 JACO2 实验在一条合法路径的掌部附近加入合成深度点云。端点须仍合法，原路径必须与 `<octomap>` 接触。控制器为空且执行关闭。原路径在 446 个采样中的索引 207 处碰撞，两次独立规划分别得到 529 和 496 个通过复检的采样点。OMPL 的路径和长度可变。程序以独立复检和 `verified` 判定成败。
+**Standalone OctoMap.** The [C++ test](../tests/octomap_probe.cpp) uses 5 mm voxels, synthetic camera rays and a swept box. The clear table has 13,520 occupied leaves. A block raises this to 13,828 and forces an 80 mm lateral offset. Moving the block 115 mm sideways invalidates that detour on the first new scan. The direct route reopens on the third scan. A partial field of view retains the hidden block. A separate 100 mm opening admits a 40 mm tool and blocks a 130 mm load.
 
-若使用同步录制的点云，探针可将 `--synthetic` 换成 `--cloud-topic "$CLOUD_TOPIC" --origin "$CX" "$CY" "$CZ"`。输入须是规划坐标系中的 XYZ32 点云和同一帧的相机光心。避免双重关节源，核对时钟、参考系及观测时效。
+**Planning-only JACO2.** The [MoveIt probe](../scripts/probe_moveit.py) inserts a synthetic depth patch near an interior palm position on a valid path. Both endpoints must remain valid. The original path must touch `<octomap>` and the detour must pass an independent state check. OMPL paths vary across runs. The [service test](../tests/check_planning_services.py) adds two patches 160 mm apart, checks that the second view extends the map and rejects a duplicate timestamp without changing the tree.
+
+For synchronized replay on the isolated master, replace `--synthetic` with `--cloud-topic "$CLOUD_TOPIC" --origin "$CX" "$CY" "$CZ"`. Supply XYZ32 points and a camera center from the same observation in the planning frame. Verify the replay clock and avoid competing joint publishers. The system updates stationary snapshots and checks for changes. It does not track moving obstacles during execution.

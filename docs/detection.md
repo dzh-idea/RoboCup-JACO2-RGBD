@@ -1,16 +1,17 @@
-# 同一帧上的 YOLO 与 Grounding DINO
+# Target selection with YOLO and Grounding DINO
 
-[项目入口](../README.zh-CN.md) · [模型来源、校验值与命令](inference.md) · [三维抓取](graspnet.md)
+[Overview](integration.md) · [Model sources and commands](inference.md) · [Grasp proposals](graspnet.md)
 
-[Detector](../src/robocup_grasp/detection.py) 接受 RGB8 图像、采集时刻和目标短语。YOLO 的数组输入转换为 BGR，DINO 使用 RGB。两种输出都还原到原图的像素边界 `[xmin, ymin, xmax, ymax]`，并保留相同的时间戳。[单图探针](../scripts/detect_image.py)把无采集时钟的图片记为 0，仅输出检测结果。
+The [detector](../src/robocup_grasp/detection.py) takes an RGB8 image, a timestamp and a target phrase. It converts the array to BGR for YOLO and retains RGB for DINO. Both detections use the original image bounds `[xmin, ymin, xmax, ymax]` and the same clock. The [single-image probe](../scripts/detect_image.py) uses zero for an absent capture time and stops at detection.
 
-## 选择规则
+| Decision | Rule |
+| --- | --- |
+| Confidence | The defaults are 0.35 for each detector and 0.25 for DINO text. Within each model and class, retain the stronger box for duplicates with intersection over union (IoU) at least 0.85. |
+| Known class in `joint` mode | Use the loaded YOLO vocabulary. Require equal counts and unique one-to-one same-class matches with IoU at least 0.50. Average the box coordinates and preserve both scores. |
+| Open vocabulary | Require DINO to match the full phrase. A conflicting class on the same region vetoes selection. |
+| Multiple instances | Use `--selector leftmost`, `rightmost` or an image pixel such as `320,240`. The controller rejects centers separated by less than 2 pixels for horizontal ordering and pixels shared by multiple instances. |
+| Recheck | Reproject the world center from the new wrist view and verify the dimensions, principal axis and signed contact frame before the final approach. |
 
-- 单模型模式只使用指定模型。默认 YOLO、DINO 检测阈值均为 0.35，DINO 文本阈值为 0.25。同一模型同类别中，IoU 达到 0.85 的近重复框按分数去重。两个模型的分数分别保留。
-- `joint` 以当前 YOLO 权重的词表判断类别是否已知。已知类别需要数量一致、唯一一一匹配且 IoU 至少 0.50 的同类框。匹配后平均两个边框的坐标。开放词汇仅在 DINO 完整命中且相同区域没有明显异类冲突时采纳。
-- `vision.aliases` 可映射别名。含颜色等限定词的短语仍需完整匹配。出现多个同类物体时，可用 `--selector leftmost`、`rightmost` 或像素 `320,240`。若左右候选中心间距不足 2 px，或该像素落入多个框，拒绝锁定。
-- 选择失败时查看 JSON 中的 `reason` 和各模型输出。单帧探针返回 2 表示拒绝，1 表示输入或模型出错。在线复核还会按新视角重投影三维中心，检查物体大小、主轴和接触位姿。
+The `vision.aliases` mapping can normalize labels while preserving qualifiers such as color. Single-model modes consult only their selected detector. Inspect `reason` and the individual detections in the JSON. The single-image command returns 2 for a rejected target and 1 for input or model errors.
 
-## 模型文件
-
-DINO 需要与权重相同版本的配置、预处理器、分词文件、特殊词元文件和词表。程序只从本地加载模型。请核实来源及使用条款，尤其是可能包含序列化 Python 对象的 YOLO 权重。仓库没有打包团队训练的模型。
+Use matching DINO configuration, preprocessing settings, vocabulary, special tokens and tokenizer files from one revision. Load only trusted local weights. YOLO checkpoints may contain serialized Python objects. The repository omits team-trained weights.

@@ -1,26 +1,26 @@
-# RGB-D 与腕部 TF 的只读采集
+# Synchronized RGB-D and wrist capture
 
-[项目入口](../README.zh-CN.md) · [标定](apriltag.md) · [可执行命令与文件格式](geometry.md)
+[System overview](integration.md) · [Hand–eye calibration](apriltag.md) · [Commands and NPZ schema](geometry.md)
 
-[采集程序](../scripts/capture_rgbd.py)与在线任务共用 [Capture.snapshot](../src/robocup_grasp/ros_scene.py)。它订阅已有数据流，既不启动驱动，也不创建动作客户端或修改规划场景。请使用已生成本包服务类型的 Noetic 环境，按本地设备填写[配置副本](../config/arm.example.yaml)。
+The [recorder](../scripts/capture_rgbd.py) and live task share [Capture.snapshot](../src/robocup_grasp/ros_scene.py). Recording subscribes to existing streams. It starts no drivers, creates no motion clients and leaves the planning scene unchanged. It requires the package’s generated Noetic service types and a measured local copy of the [configuration](../config/arm.example.yaml).
 
-| 模板字段 | 数据约定 | 用途 |
-| --- | --- | --- |
-| `color`、`info` | RGB8、内参 K、畸变系数 D，图像与内参分辨率一致 | 两种模式 |
-| `joint_states` | 七个机械臂关节的位置，弧度 | 静止判定、重复位姿检查 |
-| `depth` | 注册到彩色光学系。16UC1 用实测米制比例，32FC1 米制图用 1.0 | 单帧回放 |
-| `frame`、`optical_frame` | 固定参考系和彩色光学系。TF 按彩色图采集时刻取值 | 两种模式 |
+| Fields | Input contract |
+| --- | --- |
+| `color`, `info` | RGB8 and camera information at matching resolution, with intrinsics K and distortion D |
+| `joint_states` | Seven joint angles in radians for stationary-window and duplicate-pose checks |
+| `depth` | Depth already registered to the color optical frame. Use the measured metres per unit for 16UC1 and a scale of 1.0 for metric 32FC1. |
+| `frame`, `optical_frame` | Fixed reference frame and color optical frame. TF queries use the color timestamp. |
 
-## 何时接受一帧
+## Acceptance window
 
-操作员每次按下回车后，程序先等新反馈，再接受新图像。图像时刻前至少 0.25 s、后至少 0.10 s 要有连续关节反馈。连续轴解缠后，任一轴变化范围超过 0.003 rad、采样间隙超过 0.11 s、关节缺失或时钟回退都会导致拒绝。这项窗口检查只能说明收到的反馈满足条件。
+Each operator trigger starts a fresh feedback window. Joint feedback must cover at least 0.25 s before exposure and 0.10 s after it. The recorder rejects missing joints, clock reversal, gaps above 0.11 s and excursions above 0.003 rad after unwrapping continuous joints. These checks describe the received feedback.
 
-彩色图、对齐深度和内参使用近似同步，允许时间差由 `tf_tolerance` 限定。相机数据必须处于同一光学系。若需校正畸变，RGB 使用线性插值，深度使用最近邻。不要给已校正的数据再提供原始非零畸变系数。腕部动态 TF 必须覆盖图像时间，不能用最新位姿替代。
+The synchronizer limits timestamp skew to `tf_tolerance` and checks the optical frame. Rectification uses linear interpolation for color and nearest neighbors for depth. Supply zero distortion for already rectified data. A moving wrist requires a transform at image time.
 
-## 记录内容
+## Saved records
 
-- `handeye` 保存多帧 RGB、内参、采集时间、末端变换、标签参数及重投影误差。固定目标，保持相机安装不变，每组位姿须有不同的有效观测。
-- `replay` 另存单帧深度、尺度及完整光学变换。需要独立核验过的外参和可见的抓取、支撑与放置区域。
-- 两者均保留关节反馈、图像与 TF 时间戳和帧名。`tf_stamp` 在标定时对应末端，在回放时对应相机。平移以米计，时钟以秒计。仅完整采集后创建新 NPZ，取消不会覆盖旧文件。
+- `handeye` stores RGB, intrinsics, timestamps, wrist transforms, marker geometry and reprojection errors for a rigid camera mount and fixed target.
+- `replay` saves one registered depth image, its scale and the optical transform. Check the extrinsics independently and include visible support near the pick and placement regions.
+- Both retain joint feedback, timestamps and frame names. `tf_stamp` refers to the wrist in calibration and the camera in replay. Positions use metres and times use seconds. Recording creates a new NPZ only after a complete run.
 
-[虚拟传输测试](../tests/check_rgbd_transport.py)向隔离 ROS 图发布合成图像和光学系，逐项比对收到的数组、TF、物体中心和抓取候选。相机曝光、真实标定和实物反馈仍须分别检查。
+The [virtual transport test](../tests/check_rgbd_transport.py) checks synthetic arrays, transforms, reconstructed center and grasp generation on an isolated ROS graph. Physical exposure, calibration and feedback remain installation-specific.

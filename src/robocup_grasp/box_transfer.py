@@ -188,12 +188,13 @@ def transfer(xyz, workspace, box, k, rows, network_config, place, evidence):
     cfg.update(generator="graspnet", graspnet=network_config)
     centre = np.asarray(cfg["bounds"]).reshape(2, 2).mean(axis=1)
     fit = fit_box(xyz, workspace, box, centre)
-    selected, counts = select_roi(rows, fit.top, k, network_config["score"])
+    selected, counts = select_roi(rows, fit.top, k, network_config["score"], xyz[:, :, 2])
     if not len(selected):
-        raise ValueError("no scored proposal on the measured top face")
+        raise ValueError("no scored proposal agrees with the measured top-face depth")
     cell = BoxCell(cfg, fit, selected)
     result = Task(cell, cfg, place, "simulate").run()
     result.update(source="one recorded view, isolated box in a virtual cell, no robot TF or ROS",
+                  destination_m=np.asarray(place, dtype=float).tolist(),
                   registration=fit.diagnostics, top_face=dict(
                       scored_roi=counts["decoded"], supported=counts["score"]))
     if evidence is not None:
@@ -201,4 +202,7 @@ def transfer(xyz, workspace, box, k, rows, network_config, place, evidence):
                         virtual_T_camera=fit.camera, virtual_T_object=fit.pose)
         for stage, path in cell.paths.items():
             evidence["joint_" + stage] = path
+            # Export the simulator's own transforms for an independent check
+            # against the Kinova URDF in a planning-only Noetic session.
+            evidence["fk_" + stage] = np.stack([cell.fk(q) for q in path])
     return result

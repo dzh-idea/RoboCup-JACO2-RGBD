@@ -1,19 +1,21 @@
-# 眼在手标定与 AprilTag 辅助抓取
+# AprilTag pose and hand–eye calibration
 
-[项目入口](../README.zh-CN.md) · [只读采集](capture.md) · [复现实验](geometry.md)
+[System overview](integration.md) · [Acquisition](capture.md) · [Calibration commands](geometry.md)
 
-标定使用固定在世界系的标签。辅助抓取则使用刚性安装在物体上的标签。两条路径共用[角点检测与姿态求解](../src/robocup_grasp/apriltag.py)，但需要分别测量标签及其安装关系。
+Calibration observes a fixed target while the wrist changes pose. Tagged grasping uses a marker attached to the object. Both routes use the [same corner detector and pose solver](../src/robocup_grasp/apriltag.py), with different measured mounting transforms.
 
-## 从四个角点恢复位姿
+## Resolving the square
 
-`tag_size` 是黑色方形的实测边长，单位米，不包含白边。面对印刷面时，标签原点在中心，X 向右，Y 向上，Z 朝外。OpenCV 按标记左上角起的顺时针顺序给出角点。程序细化角点，求解 IPPE 正方形的两种姿态并用 LM 优化。背向、负深度、重复 ID 或重投影误差过大会拒绝本帧。两解像素误差相差不足 0.25 px，但姿态相差超过 3° 时，同样拒绝。
+Measure `tag_size` across the black square in metres, excluding its white margin. Facing the printed surface, the tag frame has its origin at the center, X to the right, Y up and Z out of the paper. The detector orders corners clockwise from the top left, refines them, evaluates the square IPPE solutions and applies Levenberg–Marquardt refinement.
 
-## 手眼求解与判据
+The solver rejects repeated IDs, negative depth, back-facing solutions and excessive reprojection error. It also rejects two solutions within 0.25 pixels of one another in reprojection error when their orientations differ by more than 3°.
 
-采集不少于 25 个不同的静止位姿，旋转方向覆盖至少两个不平行的轴。`T_world_ee` 为 N × 4 × 4，`stamp` 与 `tf_stamp` 为长度 N 的递增时间序列。可以提供 RGB、K、标签族、ID 和边长，也可以提供已核验的 `T_camera_tag`。两种输入互斥。
+## Wrist calibration
 
-[OpenCV Park 方法](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html)求出 `T_ee_camera`。逐帧计算 `T_world_ee @ T_ee_camera @ T_camera_tag`，与独立测量的固定目标位姿比较。没有外部参考时，用位置均值和投影到 SO(3) 的旋转均值衡量一致性。保留所有残差。平移 RMSE 不超过 2 mm、最大旋转误差不超过 0.5° 才通过。退出码 0、2、1 分别表示通过、超差和输入或解算错误。
+A useful sequence contains at least 25 distinct stationary poses with rotations about two or more nonparallel axes. Supply one `T_world_ee` matrix per image and increasing `stamp` and `tf_stamp` vectors. Choose either the RGB and intrinsics route with measured marker parameters, or an independently checked set of `T_camera_tag` matrices.
 
-## 物体标签
+[OpenCV's Park solver](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html) estimates `T_ee_camera`. For each sample, the validation reconstructs `T_world_ee @ T_ee_camera @ T_camera_tag`. A known fixed target provides an external reference. Otherwise, the mean translation and the rotation mean projected onto SO(3) provide an internal consistency check. The report retains all residuals. Passing requires translation RMSE at most 2 mm and maximum angular residual at most 0.5°. The command returns 0 on success, 2 outside tolerance and 1 for input or solver errors.
 
-以 `T_camera_tag @ tag_T_object` 计算物体中心和朝向，投影实测包围盒八角，独立从深度恢复尺寸与姿态。中心差超过 5 mm、高度或水平边长差超过 8 mm、朝上轴或可辨别的长轴角度差超过 8° 都会拒绝。可在[回归测试](../tests/test_apriltag.py)中查看透视变形、JPEG 压缩、重复标记和深度不一致的样例。
+## Tagged object
+
+The detector composes `T_camera_tag @ tag_T_object` and projects all eight corners of the measured object bounds. Depth independently estimates the center, dimensions and orientation. Limits are 5 mm for center disagreement, 8 mm per dimension and 8° for the upward axis and observable long axis. [Regression cases](../tests/test_apriltag.py) cover perspective, JPEG compression, repeated markers and depth disagreement.

@@ -66,7 +66,7 @@ def make_request(start, goal_name):
 
 
 def samples(req, trajectory):
-    """Sample every waypoint and bound the gap at 0.02 rad in each joint."""
+    """Check interior points of every motion and limit spacing to 0.02 rad."""
     joints = trajectory.joint_names
     path = [list(p.positions) for p in trajectory.points]
     goal = {j.joint_name: j.position for j in req.goal_constraints[0].joint_constraints}
@@ -87,7 +87,8 @@ def samples(req, trajectory):
     yield copy.deepcopy(state)
     for a, b in zip(path, path[1:]):
         changes = [delta(name, y-x) for name, x, y in zip(joints, a, b)]
-        steps = max(1, ceil(max(map(abs, changes)) / 0.02))
+        # Even a short segment can cross a thin occupied voxel.
+        steps = max(2, ceil(max(map(abs, changes)) / 0.02))
         for n in range(1, steps + 1):
             for i, x, change in zip(indices, a, changes):
                 poses[i] = x + change * n / steps

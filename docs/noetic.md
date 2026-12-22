@@ -33,7 +33,7 @@ Start the [dedicated test launch](../launch/probe_moveit.launch) in the first sh
 roslaunch robocup_grasp probe_moveit.launch max_age:=60.0
 ```
 
-The 60-second input age allowance was used only in a CPU emulator. The virtual launch defaults to 5 seconds. Keep the age limit appropriate to a real capture when using other launch files. In a second shell with the same isolated ROS environment and the same value of `WS`, run the following after MoveIt is ready.
+The 60-second input age allowance was used only in a CPU emulator. The virtual launch defaults to 5 seconds. Keep the age limit appropriate to a real capture when using other launch files. In a second shell, use the same isolated ROS environment and value of `WS`. If you have a [recorded box trajectory](#compare-the-recorded-box-path-with-the-kinova-urdf), run that optional check first while the scene is empty. Then run the obstacle experiment.
 
 ```bash
 source "$WS/devel/setup.bash"
@@ -43,13 +43,27 @@ python3 tests/check_rgbd_transport.py
 python3 tests/check_planning_services.py
 ```
 
-1. The [probe](../scripts/probe_moveit.py) checks that trajectory execution is disabled and plans to the SRDF group state `Home`. It validates the endpoints and samples the path at joint increments no larger than 0.02 rad.
+1. The [probe](../scripts/probe_moveit.py) checks that trajectory execution is disabled and plans to the SRDF group state `Home`. It validates both endpoints, samples the interior of every segment and limits joint increments to 0.02 rad. The regression includes a collision halfway through a short 0.008 rad interval.
 2. Forward kinematics locates a palm position away from the endpoints. A 33 × 33 virtual depth patch at 400 mm is deprojected through the same camera geometry used for RGB-D input. The probe sends this cloud through `/robocup_grasp/update_map` and verifies that the original path contacts the OctoMap while both endpoints remain valid.
 3. OMPL checks edges at a [finer fraction of the state-space extent](https://moveit.github.io/moveit_tutorials/doc/ompl_interface/ompl_interface_tutorial.html) in the probe launch. A separate pass checks intermediate states through `/check_state_validity`. In an earlier run, that pass caught an interior collision on a path returned with a success code. The probe now records each check in `runs/moveit/result.json` and keeps rejected paths separate. It tries at most three new planning requests and exits with an error if none passes. A verified run has `verified: true`, a nonempty `detour.json` and a positive `detour_samples` count. All checks are discrete.
 4. The [transport test](../tests/check_rgbd_transport.py) publishes a generated RGB target, registered depth, CameraInfo and a virtual optical transform. It compares the synchronized record with the original arrays, resolves the moving-frame TF chain at image time and reconstructs the box center. This is a software transport test on the static virtual arm.
-5. The [service test](../tests/check_planning_services.py) checks a Cartesian goal near Home, the timed joint path, a private hand preview and a separate attached-body preview. It calls the FK service on the final joint sample and compares that pose with the requested goal. This residual measures the plan, without feedback from a real arm. The test also verifies refusal of excessive speed, invalid touch links and overlapping cloud fields. The malformed cloud must leave the previous occupancy map unchanged. An expected rejection appears in the mapper log.
+5. The [service test](../tests/check_planning_services.py) checks a Cartesian goal near Home, the timed path and private hand and payload previews. It finds an in-bounds folded-arm self-collision through MoveIt and requires the planner to reject it. Two added cloud patches are 160 mm apart. Deliberately overlapping fields and a duplicate timestamp must leave the map unchanged. Both refusals appear in the mapper log.
 
 Stop the virtual launch before another run. The test checks a single planning query with a synthetic obstacle. Sampling-based planning can produce a different path on each run.
+
+## Compare the recorded box path with the Kinova URDF
+
+Run the [recorded box experiment](inference.md#from-an-rgb-d-recording-to-a-virtual-pick-and-place) separately. Copy its private `box.npz` into `runs/` on the isolated ROS host. After starting the virtual launch, use a second shell with no active Python virtual environment.
+
+```bash
+source "$WS/devel/setup.bash"
+cd "$WS/src/robocup_grasp"
+python3 tests/check_recorded_fk.py --rows runs/box.npz
+```
+
+The [comparison](../tests/check_recorded_fk.py) submits joint states only to the read-only FK and state-validity services. It checks all ten stages, including continuity at the boundaries. Each MuJoCo wrist frame must agree with the Kinova description within 0.00001 m and 0.00001 rad. The reference run passed all 589 waypoints.
+
+This test requires an empty scene, no controllers and execution disabled. The virtual fingers retain their starting angles. The comparison checks arm coordinates and self-collision at saved waypoints. It omits payload contact, clutter and installation error.
 
 ## Scene and execution boundaries
 
@@ -62,6 +76,8 @@ Stop the virtual launch before another run. The test checks a single planning qu
 | [hardware_moveit.launch](../launch/hardware_moveit.launch) | Controller startup defaults to false. This is a deployment integration file. It is never part of the virtual test. |
 
 The [scene adapter](../src/robocup_grasp/ros_scene.py) removes target pixels from the mapped cloud and represents the target and table separately. Other visible surfaces stay in the cloud. The initial destination must be observed. A new observation can veto a blocked placement. The object changes from a world object to an attached body only after grip confirmation, then returns to the world after confirmed release. A changed or expired scene can stop the task. This design assumes a controlled, static workspace.
+
+The attached collision box retains the measured center and full dimensions. At the initial lift sample the planner computes the lowest point of the oriented payload relative to the horizontal support. It permits exact contact within 0.0000001 m numerical tolerance for that pair alone in a temporary collision matrix. A 30 mm payload lifted from contact in the virtual test. Raising the support by 0.25 mm caused a refusal. The normal whole-scene check applies from the first motion increment onward. See the [map and attachment checks](octomap.md).
 
 ## Driver patch and physical commissioning
 
